@@ -6,8 +6,9 @@ export const runtime = "nodejs";
 export async function GET() {
   try {
     const tables = await prisma.table.findMany({
+      where: { isActive: true },
       orderBy: { number: "asc" },
-      select: { id: true, number: true, status: true },
+      select: { number: true },
     });
 
     return NextResponse.json(tables);

@@ -1,4 +1,12 @@
-export type AuthRole = "STAFF" | "ADMIN";
+export type AuthRole = "WAITER" | "KITCHEN" | "CASHIER" | "ADMIN";
+
+export type SessionIdentity = {
+  userId: string;
+  fullName: string;
+  role: AuthRole;
+};
+
+type SessionPayload = SessionIdentity & { expiresAt: number };
 
 export const AUTH_COOKIE_NAME = "restaurant_session";
 export const AUTH_SESSION_MAX_AGE_SECONDS = 8 * 60 * 60;
@@ -37,33 +45,52 @@ async function getSigningKey() {
   );
 }
 
-export async function createSessionToken(role: AuthRole) {
-  const expiresAt = Date.now() + AUTH_SESSION_MAX_AGE_SECONDS * 1000;
-  const payload = encodeBase64Url(encoder.encode(`${role}|${expiresAt}`));
+export async function createSessionToken(identity: SessionIdentity) {
+  const payload: SessionPayload = {
+    ...identity,
+    expiresAt: Date.now() + AUTH_SESSION_MAX_AGE_SECONDS * 1000,
+  };
+  const encodedPayload = encodeBase64Url(
+    encoder.encode(JSON.stringify(payload)),
+  );
   const key = await getSigningKey();
-  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(payload));
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    encoder.encode(encodedPayload),
+  );
 
-  return `${payload}.${encodeBase64Url(new Uint8Array(signature))}`;
+  return `${encodedPayload}.${encodeBase64Url(new Uint8Array(signature))}`;
 }
 
-export async function verifySessionToken(token: string): Promise<AuthRole | null> {
-  const [payload, encodedSignature, ...extra] = token.split(".");
-  if (!payload || !encodedSignature || extra.length > 0) return null;
+export async function verifySessionToken(
+  token: string,
+): Promise<SessionIdentity | null> {
+  const [encodedPayload, encodedSignature, ...extra] = token.split(".");
+  if (!encodedPayload || !encodedSignature || extra.length > 0) return null;
 
-  const payloadBytes = decodeBase64Url(payload);
+  const payloadBytes = decodeBase64Url(encodedPayload);
   const signature = decodeBase64Url(encodedSignature);
   if (!payloadBytes || !signature) return null;
 
-  const decodedPayload = decoder.decode(payloadBytes);
-  const separator = decodedPayload.lastIndexOf("|");
-  if (separator < 0) return null;
+  let payload: SessionPayload;
+  try {
+    payload = JSON.parse(decoder.decode(payloadBytes)) as SessionPayload;
+  } catch {
+    return null;
+  }
 
-  const role = decodedPayload.slice(0, separator);
-  const expiresAt = Number(decodedPayload.slice(separator + 1));
   if (
-    (role !== "STAFF" && role !== "ADMIN") ||
-    !Number.isSafeInteger(expiresAt) ||
-    expiresAt <= Date.now()
+    typeof payload.userId !== "string" ||
+    !payload.userId ||
+    typeof payload.fullName !== "string" ||
+    !payload.fullName ||
+    (payload.role !== "WAITER" &&
+      payload.role !== "KITCHEN" &&
+      payload.role !== "CASHIER" &&
+      payload.role !== "ADMIN") ||
+    !Number.isSafeInteger(payload.expiresAt) ||
+    payload.expiresAt <= Date.now()
   ) {
     return null;
   }
@@ -75,8 +102,13 @@ export async function verifySessionToken(token: string): Promise<AuthRole | null
     "HMAC",
     key,
     signatureBuffer,
-    encoder.encode(payload),
+    encoder.encode(encodedPayload),
   );
 
-  return isValid ? role : null;
+  if (!isValid) return null;
+  return {
+    userId: payload.userId,
+    fullName: payload.fullName,
+    role: payload.role,
+  };
 }

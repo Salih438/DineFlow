@@ -1,14 +1,17 @@
 "use client";
 
-import { ArrowLeft, Loader2, Printer, QrCode } from "lucide-react";
+import { Printer, QrCode } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useState } from "react";
-import { LogoutButton } from "@/components/LogoutButton";
+import { EmptyState } from "@/components/EmptyState";
+import { LoadingSkeleton } from "@/components/LoadingSkeleton";
 
 type RestaurantTable = {
   id: string;
   number: number;
-  status: "AVAILABLE" | "OCCUPIED";
+  status: "AVAILABLE" | "OCCUPIED" | "BILL_REQUESTED";
+  qrToken: string;
+  zone: { id: string; name: string } | null;
 };
 
 export default function QrAdminPage() {
@@ -19,55 +22,64 @@ export default function QrAdminPage() {
 
   useEffect(() => {
     let active = true;
+    let timer: number | undefined;
     setOrigin(window.location.origin);
 
-    async function loadTables() {
+    async function pollTables() {
       try {
-        const response = await fetch("/api/tables", { cache: "no-store" });
+        const response = await fetch("/api/admin/tables", { cache: "no-store" });
         if (!response.ok) throw new Error("Masa listesi alınamadı.");
         const data = (await response.json()) as RestaurantTable[];
-        if (active) setTables(data);
+        if (active) {
+          setTables(data);
+          setError("");
+        }
       } catch {
-        if (active) setError("Masalar yüklenemedi. Lütfen tekrar deneyin.");
+        if (active) setError("Masa bağlantısı kesildi. Yeniden deneniyor...");
       } finally {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          timer = window.setTimeout(pollTables, 4000);
+        }
       }
     }
 
-    void loadTables();
-    return () => { active = false; };
+    void pollTables();
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, []);
 
   return (
     <main className="qr-admin-page">
-      <header className="ops-header qr-screen-header">
-        <a className="ops-back" href="/"><ArrowLeft size={17} /> Kontrol Paneli</a>
-        <a className="brand-mark" href="/" aria-label="Lokanta kontrol paneli">
-          <span className="brand-icon"><QrCode size={18} /></span>
-          <span>lokanta<span className="brand-dot">.</span></span>
-        </a>
-        <div className="ops-header-actions"><button className="print-button" onClick={() => window.print()}><Printer size={16} /> Yazdır</button><LogoutButton /></div>
-      </header>
-
       <section className="qr-admin-content">
         <div className="qr-page-title">
-          <span className="eyebrow muted-eyebrow">MASA YÖNETİMİ</span>
-          <h1>Masa QR Kodları</h1>
-          <p>Her masaya ait QR kodu yazdırıp masalara yerleştirin.</p>
+          <div>
+            <span className="eyebrow muted-eyebrow">MASA YÖNETİMİ</span>
+            <h1>Masa QR Kodları</h1>
+            <p>Her masaya ait QR kodu yazdırıp masalara yerleştirin.</p>
+          </div>
+          <button className="print-button" onClick={() => window.print()}><Printer size={17} /> Yazdır</button>
         </div>
         {error && <div className="ops-alert" role="alert">{error}</div>}
         {loading ? (
-          <div className="ops-loading"><Loader2 className="spin" /> Masalar yükleniyor...</div>
+          <LoadingSkeleton count={4} label="Masa QR kodları yükleniyor" />
         ) : tables.length === 0 ? (
-          <div className="ops-empty"><h2>Masa bulunamadı</h2><p>QR kod oluşturmak için önce masaları ekleyin.</p></div>
+          <EmptyState
+            icon={<QrCode size={27} />}
+            title="Aktif masa bulunamadı"
+            description="QR kod oluşturmak için önce masa yönetiminden masa ekleyin."
+          />
         ) : (
           <div className="qr-card-grid">
             {tables.map((table) => {
-              const url = `${origin}/menu?table=${table.number}`;
+              const url = `${origin}/menu?token=${encodeURIComponent(table.qrToken)}`;
               return (
                 <article className="qr-table-card" key={table.id}>
                   <div className="qr-code-frame"><QRCodeSVG value={url} size={166} level="M" includeMargin /></div>
                   <h2>Masa {table.number}</h2>
+                  <span className="qr-zone-label">{table.zone?.name ?? "Bölge atanmamış"}</span>
                   <p>Kameranızla taratın ve menüye ulaşın.</p>
                   <span className="qr-table-url">{url}</span>
                 </article>

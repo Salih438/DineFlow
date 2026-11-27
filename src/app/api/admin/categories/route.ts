@@ -22,7 +22,10 @@ export async function POST(request: Request) {
     typeof body.name !== "string" ||
     body.name.trim().length === 0 ||
     (body.sortOrder !== undefined &&
-      (typeof body.sortOrder !== "number" || !Number.isSafeInteger(body.sortOrder)))
+      (typeof body.sortOrder !== "number" ||
+        !Number.isSafeInteger(body.sortOrder) ||
+        body.sortOrder < -2_147_483_648 ||
+        body.sortOrder > 2_147_483_647))
   ) {
     return NextResponse.json(
       { error: "Kategori adı ve geçerli bir sıralama değeri gereklidir." },

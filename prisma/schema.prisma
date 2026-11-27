@@ -3,76 +3,400 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 enum TableStatus {
   AVAILABLE
   OCCUPIED
+  BILL_REQUESTED
+}
+
+enum TableSessionStatus {
+  OPEN
+  CLOSED
+}
+
+enum CheckStatus {
+  OPEN
+  PAID
+  VOID
 }
 
 enum OrderStatus {
   PENDING
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+
+  // Retained while existing records are migrated to the new workflow.
   PREPARING
   SERVED
   PAID
 }
 
+enum OrderItemStatus {
+  QUEUED
+  PREPARING
+  READY
+  SERVED
+  VOID
+}
+
+enum StaffRole {
+  WAITER
+  KITCHEN
+  CASHIER
+  ADMIN
+}
+
+enum ShiftStatus {
+  OPEN
+  CLOSED
+}
+
+enum PaymentMethod {
+  CASH
+  CREDIT_CARD
+  MEAL_CARD
+}
+
+enum CheckAdjustmentType {
+  COMPLIMENTARY
+  DISCOUNT
+  VOID
+}
+
+enum ServiceRequestType {
+  CALL_WAITER
+  REQUEST_BILL
+}
+
+enum ServiceRequestStatus {
+  PENDING
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+model Zone {
+  id        String  @id @default(cuid())
+  name      String  @unique
+  sortOrder Int     @default(0)
+  tables    Table[]
+
+  @@index([sortOrder])
+}
+
 model Table {
-  id     String      @id @default(cuid())
-  number Int         @unique
-  status TableStatus @default(AVAILABLE)
-  orders Order[]
+  id              String           @id @default(cuid())
+  number          Int              @unique
+  qrToken         String           @unique @default(uuid())
+  capacity        Int              @default(4)
+  status          TableStatus      @default(AVAILABLE)
+  isActive        Boolean          @default(true)
+  zoneId          String?
+  zone            Zone?            @relation(fields: [zoneId], references: [id], onDelete: SetNull)
+  sessions        TableSession[]
+  legacyOrders    Order[]          @relation("LegacyTableOrders")
+  serviceRequests ServiceRequest[]
+
+  @@index([zoneId, isActive, number])
+  @@index([status, isActive])
+}
+
+model TableSession {
+  id              String             @id @default(cuid())
+  tableId         String
+  openedAt        DateTime           @default(now())
+  closedAt        DateTime?
+  openedById      String?
+  status          TableSessionStatus @default(OPEN)
+  table           Table              @relation(fields: [tableId], references: [id], onDelete: Restrict)
+  openedBy        StaffUser?         @relation("SessionOpenedBy", fields: [openedById], references: [id], onDelete: SetNull)
+  checks          Check[]
+  serviceRequests ServiceRequest[]
+
+  @@index([tableId, status])
+  @@index([openedAt])
+}
+
+model Check {
+  id             String            @id @default(cuid())
+  sessionId      String
+  checkNumber    Int
+  status         CheckStatus       @default(OPEN)
+  subtotal       Decimal           @default(0) @db.Decimal(10, 2)
+  discountAmount Decimal           @default(0) @db.Decimal(10, 2)
+  totalAmount    Decimal           @default(0) @db.Decimal(10, 2)
+  paidAt         DateTime?
+  session        TableSession      @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  orders         Order[]
+  payments       Payment[]
+  adjustments    CheckAdjustment[]
+
+  @@unique([sessionId, checkNumber])
+  @@index([sessionId, status])
+  @@index([paidAt])
+}
+
+model KitchenStation {
+  id         String     @id @default(cuid())
+  name       String     @unique
+  categories Category[]
 }
 
 model Category {
-  id        String     @id @default(cuid())
-  name      String     @unique
-  sortOrder Int        @default(0)
+  id        String          @id @default(cuid())
+  name      String          @unique
+  sortOrder Int             @default(0)
+  isActive  Boolean         @default(true)
+  stationId String?
+  station   KitchenStation? @relation(fields: [stationId], references: [id], onDelete: SetNull)
   menuItems MenuItem[]
+
+  @@index([sortOrder, isActive])
+  @@index([stationId])
 }
 
 model MenuItem {
-  id          String      @id @default(cuid())
-  name        String
-  description String?
-  price       Decimal     @db.Decimal(10, 2)
-  imageUrl    String?
-  isAvailable Boolean     @default(true)
-  categoryId  String
-  category    Category    @relation(fields: [categoryId], references: [id], onDelete: Restrict)
-  orderItems  OrderItem[]
+  id             String                  @id @default(cuid())
+  name           String
+  description    String?
+  price          Decimal                 @db.Decimal(10, 2)
+  imageUrl       String?
+  isAvailable    Boolean                 @default(true)
+  dailyStock     Int?
+  categoryId     String
+  category       Category                @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  orderItems     OrderItem[]
+  modifierGroups MenuItemModifierGroup[]
 
   @@unique([categoryId, name])
-  @@index([categoryId])
+  @@index([categoryId, isAvailable])
+}
+
+model ModifierGroup {
+  id         String                  @id @default(cuid())
+  name       String                  @unique
+  isRequired Boolean                 @default(false)
+  minSelect  Int                     @default(0)
+  maxSelect  Int                     @default(1)
+  options    ModifierOption[]
+  menuItems  MenuItemModifierGroup[]
+
+  @@index([isRequired])
+}
+
+model ModifierOption {
+  id          String              @id @default(cuid())
+  groupId     String
+  name        String
+  priceDelta  Decimal             @default(0) @db.Decimal(10, 2)
+  isAvailable Boolean             @default(true)
+  group       ModifierGroup       @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  selections  OrderItemModifier[]
+
+  @@unique([groupId, name])
+  @@index([groupId, isAvailable])
+}
+
+model MenuItemModifierGroup {
+  menuItemId      String
+  modifierGroupId String
+  sortOrder       Int           @default(0)
+  menuItem        MenuItem      @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  modifierGroup   ModifierGroup @relation(fields: [modifierGroupId], references: [id], onDelete: Cascade)
+
+  @@id([menuItemId, modifierGroupId])
+  @@index([modifierGroupId, sortOrder])
 }
 
 model Order {
   id          String      @id @default(cuid())
-  tableId     String
+  checkId     String
+  orderNumber Int         @default(1)
   status      OrderStatus @default(PENDING)
   totalAmount Decimal     @default(0) @db.Decimal(10, 2)
   createdAt   DateTime    @default(now())
+  paidAt      DateTime?
   updatedAt   DateTime    @updatedAt
-  table       Table       @relation(fields: [tableId], references: [id], onDelete: Restrict)
-  items       OrderItem[]
 
+  // Transitional relation for existing rows; new orders are attached through Check.
+  tableId String?
+  check   Check       @relation(fields: [checkId], references: [id], onDelete: Restrict)
+  table   Table?      @relation("LegacyTableOrders", fields: [tableId], references: [id], onDelete: Restrict)
+  items   OrderItem[]
+
+  @@unique([checkId, orderNumber])
+  @@index([checkId, status])
   @@index([tableId, status])
   @@index([createdAt])
+  @@index([paidAt])
 }
 
 model OrderItem {
-  id         String   @id @default(cuid())
-  orderId    String
-  menuItemId String
-  quantity   Int      @default(1)
-  unitPrice  Decimal  @db.Decimal(10, 2)
-  note       String?
-  isPaid     Boolean  @default(false)
-  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  menuItem   MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Restrict)
+  id           String          @id @default(cuid())
+  orderId      String
+  menuItemId   String
+  quantity     Int             @default(1)
+  paidQuantity Int             @default(0)
+  unitPrice    Decimal         @db.Decimal(10, 2)
+  note         String?
+  status       OrderItemStatus @default(QUEUED)
 
-  @@index([orderId, isPaid])
+  // Transitional mirror for existing clients/data; paidQuantity is authoritative.
+  isPaid      Boolean             @default(false)
+  order       Order               @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem    MenuItem            @relation(fields: [menuItemId], references: [id], onDelete: Restrict)
+  modifiers   OrderItemModifier[]
+  allocations PaymentAllocation[]
+
+  @@index([orderId, status])
+  @@index([orderId, paidQuantity])
   @@index([menuItemId])
+}
+
+model OrderItemModifier {
+  id               String          @id @default(cuid())
+  orderItemId      String
+  modifierOptionId String?
+  optionName       String
+  priceDelta       Decimal         @default(0) @db.Decimal(10, 2)
+  orderItem        OrderItem       @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  modifierOption   ModifierOption? @relation(fields: [modifierOptionId], references: [id], onDelete: SetNull)
+
+  @@index([orderItemId])
+  @@index([modifierOptionId])
+}
+
+model StaffUser {
+  id                  String            @id @default(cuid())
+  username            String            @unique
+  fullName            String
+  pinHash             String
+  pinLookupHash       String            @unique
+  role                StaffRole
+  isActive            Boolean           @default(true)
+  createdAt           DateTime          @default(now())
+  openedSessions      TableSession[]    @relation("SessionOpenedBy")
+  openedShifts        Shift[]           @relation("ShiftOpenedBy")
+  closedShifts        Shift[]           @relation("ShiftClosedBy")
+  payments            Payment[]         @relation("PaymentProcessedBy")
+  adjustments         CheckAdjustment[] @relation("AdjustmentActor")
+  approvedAdjustments CheckAdjustment[] @relation("AdjustmentApprover")
+  auditLogs           AuditLog[]
+  resolvedRequests    ServiceRequest[]  @relation("ServiceRequestResolvedBy")
+
+  @@index([role, isActive])
+}
+
+model Shift {
+  id           String      @id @default(cuid())
+  openedById   String
+  closedById   String?
+  openedAt     DateTime    @default(now())
+  closedAt     DateTime?
+  openingCash  Decimal     @db.Decimal(10, 2)
+  closingCash  Decimal?    @db.Decimal(10, 2)
+  expectedCash Decimal?    @db.Decimal(10, 2)
+  status       ShiftStatus @default(OPEN)
+  openedBy     StaffUser   @relation("ShiftOpenedBy", fields: [openedById], references: [id], onDelete: Restrict)
+  closedBy     StaffUser?  @relation("ShiftClosedBy", fields: [closedById], references: [id], onDelete: SetNull)
+  payments     Payment[]
+
+  @@index([status, openedAt])
+  @@index([openedById, openedAt])
+}
+
+model Payment {
+  id            String              @id @default(cuid())
+  checkId       String
+  shiftId       String
+  processedById String
+  method        PaymentMethod
+  amount        Decimal             @db.Decimal(10, 2)
+  createdAt     DateTime            @default(now())
+  check         Check               @relation(fields: [checkId], references: [id], onDelete: Restrict)
+  shift         Shift               @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  processedBy   StaffUser           @relation("PaymentProcessedBy", fields: [processedById], references: [id], onDelete: Restrict)
+  allocations   PaymentAllocation[]
+
+  @@index([checkId, createdAt])
+  @@index([shiftId, method])
+  @@index([processedById, createdAt])
+}
+
+model PaymentAllocation {
+  id          String    @id @default(cuid())
+  paymentId   String
+  orderItemId String
+  quantity    Int
+  amount      Decimal   @db.Decimal(10, 2)
+  payment     Payment   @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  orderItem   OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
+
+  @@index([paymentId])
+  @@index([orderItemId])
+}
+
+model CheckAdjustment {
+  id           String              @id @default(cuid())
+  checkId      String
+  type         CheckAdjustmentType
+  reason       String
+  amount       Decimal             @db.Decimal(10, 2)
+  actorId      String
+  approvedById String?
+  createdAt    DateTime            @default(now())
+  check        Check               @relation(fields: [checkId], references: [id], onDelete: Restrict)
+  actor        StaffUser           @relation("AdjustmentActor", fields: [actorId], references: [id], onDelete: Restrict)
+  approvedBy   StaffUser?          @relation("AdjustmentApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+
+  @@index([checkId, createdAt])
+  @@index([actorId, createdAt])
+}
+
+model AuditLog {
+  id         String     @id @default(cuid())
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String
+  reason     String?
+  before     Json?
+  after      Json?
+  createdAt  DateTime   @default(now())
+  actor      StaffUser? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId, createdAt])
+  @@index([entityType, entityId, createdAt])
+  @@index([createdAt])
+}
+
+model ServiceRequest {
+  id           String               @id @default(cuid())
+  sessionId    String
+  tableId      String
+  type         ServiceRequestType
+  status       ServiceRequestStatus @default(PENDING)
+  createdAt    DateTime             @default(now())
+  resolvedAt   DateTime?
+  resolvedById String?
+  session      TableSession         @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  table        Table                @relation(fields: [tableId], references: [id], onDelete: Restrict)
+  resolvedBy   StaffUser?           @relation("ServiceRequestResolvedBy", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([tableId, status])
+  @@index([sessionId, createdAt])
+}
+
+model LoginAttempt {
+  key             String    @id @db.VarChar(64)
+  failedAttempts  Int       @default(0)
+  windowStartedAt DateTime  @default(now())
+  blockedUntil    DateTime?
+  updatedAt       DateTime  @updatedAt
 }

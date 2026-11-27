@@ -5,28 +5,38 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 
 type LoginResponse = {
-  role?: "STAFF" | "ADMIN";
+  role?: "WAITER" | "KITCHEN" | "CASHIER" | "ADMIN";
   error?: string;
 };
 
-function getAllowedDestination(role: "STAFF" | "ADMIN") {
+function isAllowedDestination(
+  role: NonNullable<LoginResponse["role"]>,
+  path: string,
+) {
+  if (role === "ADMIN") return true;
+  if (role === "CASHIER") return path === "/cashier" || path.startsWith("/cashier/");
+  return (
+    path === "/staff" ||
+    path.startsWith("/staff/") ||
+    path === "/menu"
+  );
+}
+
+function getAllowedDestination(role: NonNullable<LoginResponse["role"]>) {
   const requestedPath = new URLSearchParams(window.location.search).get("next");
   if (
     requestedPath &&
     requestedPath.startsWith("/") &&
     !requestedPath.startsWith("//") &&
-    !requestedPath.startsWith("/login")
+    !requestedPath.startsWith("/login") &&
+    isAllowedDestination(role, requestedPath)
   ) {
-    if (
-      role === "ADMIN" ||
-      requestedPath === "/staff" ||
-      requestedPath.startsWith("/staff/")
-    ) {
-      return requestedPath;
-    }
+    return requestedPath;
   }
 
-  return role === "ADMIN" ? "/admin/menu" : "/staff";
+  if (role === "ADMIN") return "/admin/menu";
+  if (role === "CASHIER") return "/cashier";
+  return "/staff";
 }
 
 export default function LoginPage() {

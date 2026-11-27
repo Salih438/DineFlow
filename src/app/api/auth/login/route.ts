@@ -1,58 +1,61 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import {
   AUTH_COOKIE_NAME,
   AUTH_SESSION_MAX_AGE_SECONDS,
-  type AuthRole,
   createSessionToken,
 } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { getPinLookupHash, verifyStaffPin } from "@/lib/staff-pin";
 
 export const runtime = "nodejs";
 
 const maxFailedAttempts = 5;
 const lockoutMs = 15 * 60 * 1000;
-const failedAttemptsByClient = new Map<
-  string,
-  { count: number; blockedUntil: number }
->();
-
-function isConfiguredPin(pin: string | undefined): pin is string {
-  return typeof pin === "string" && /^\d{4}$/.test(pin);
-}
 
 function getClientKey(request: Request) {
   const forwardedFor = request.headers.get("x-forwarded-for");
-  return (
+  const address =
     forwardedFor?.split(",")[0]?.trim() ||
     request.headers.get("x-real-ip")?.trim() ||
-    "unknown"
-  );
+    "unknown";
+  return createHash("sha256").update(address).digest("hex");
 }
 
-function isRateLimited(clientKey: string, now: number) {
-  const attempts = failedAttemptsByClient.get(clientKey);
+async function isRateLimited(clientKey: string, now: number) {
+  const attempts = await prisma.loginAttempt.findUnique({
+    where: { key: clientKey },
+  });
   if (!attempts) return false;
-  if (attempts.blockedUntil > now) return true;
-  if (attempts.blockedUntil > 0) failedAttemptsByClient.delete(clientKey);
+  if (attempts.blockedUntil && attempts.blockedUntil.getTime() > now) return true;
+  if (
+    now - attempts.windowStartedAt.getTime() >= lockoutMs ||
+    (attempts.blockedUntil && attempts.blockedUntil.getTime() <= now)
+  ) {
+    await prisma.loginAttempt.update({
+      where: { key: clientKey },
+      data: {
+        failedAttempts: 0,
+        windowStartedAt: new Date(now),
+        blockedUntil: null,
+      },
+    });
+  }
   return false;
 }
 
-function recordFailedAttempt(clientKey: string, now: number) {
-  const previous = failedAttemptsByClient.get(clientKey);
-  const count = (previous?.count ?? 0) + 1;
-  failedAttemptsByClient.set(clientKey, {
-    count,
-    blockedUntil: count >= maxFailedAttempts ? now + lockoutMs : 0,
+async function recordFailedAttempt(clientKey: string, now: number) {
+  const attempt = await prisma.loginAttempt.upsert({
+    where: { key: clientKey },
+    create: { key: clientKey, failedAttempts: 1, windowStartedAt: new Date(now) },
+    update: { failedAttempts: { increment: 1 } },
   });
-}
-
-function pinMatches(provided: string, expected: string) {
-  const providedBytes = Buffer.from(provided);
-  const expectedBytes = Buffer.from(expected);
-  return (
-    providedBytes.length === expectedBytes.length &&
-    timingSafeEqual(providedBytes, expectedBytes)
-  );
+  if (attempt.failedAttempts >= maxFailedAttempts) {
+    await prisma.loginAttempt.update({
+      where: { key: clientKey },
+      data: { blockedUntil: new Date(now + lockoutMs) },
+    });
+  }
 }
 
 export async function POST(request: Request) {
@@ -77,43 +80,35 @@ export async function POST(request: Request) {
     );
   }
 
-  const staffPin = process.env.STAFF_PIN;
-  const adminPin = process.env.ADMIN_PIN;
-  if (
-    !isConfiguredPin(staffPin) ||
-    !isConfiguredPin(adminPin) ||
-    staffPin === adminPin
-  ) {
-    console.error("STAFF_PIN ve ADMIN_PIN farklı, dört haneli değerler olmalıdır.");
-    return NextResponse.json(
-      { error: "PIN doğrulaması yapılandırılmamış." },
-      { status: 500 },
-    );
-  }
-
   const clientKey = getClientKey(request);
   const now = Date.now();
-  if (isRateLimited(clientKey, now)) {
-    return NextResponse.json(
-      { error: "Çok fazla hatalı deneme yapıldı. 15 dakika sonra tekrar deneyin." },
-      { status: 429 },
-    );
-  }
-
-  const role: AuthRole | null = pinMatches(body.pin, adminPin)
-    ? "ADMIN"
-    : pinMatches(body.pin, staffPin)
-      ? "STAFF"
-      : null;
-  if (!role) {
-    recordFailedAttempt(clientKey, now);
-    return NextResponse.json({ error: "PIN kodu hatalı." }, { status: 401 });
-  }
-
   try {
-    const token = await createSessionToken(role);
-    failedAttemptsByClient.delete(clientKey);
-    const response = NextResponse.json({ role });
+    if (await isRateLimited(clientKey, now)) {
+      return NextResponse.json(
+        { error: "Çok fazla hatalı deneme yapıldı. 15 dakika sonra tekrar deneyin." },
+        { status: 429 },
+      );
+    }
+
+    const user = await prisma.staffUser.findUnique({
+      where: { pinLookupHash: getPinLookupHash(body.pin) },
+    });
+    if (!user || !user.isActive || !verifyStaffPin(body.pin, user.pinHash)) {
+      await recordFailedAttempt(clientKey, now);
+      return NextResponse.json({ error: "PIN kodu hatalı." }, { status: 401 });
+    }
+
+    const token = await createSessionToken({
+      userId: user.id,
+      fullName: user.fullName,
+      role: user.role,
+    });
+    await prisma.loginAttempt.deleteMany({ where: { key: clientKey } });
+    const response = NextResponse.json({
+      userId: user.id,
+      fullName: user.fullName,
+      role: user.role,
+    });
     response.cookies.set(AUTH_COOKIE_NAME, token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
@@ -123,9 +118,9 @@ export async function POST(request: Request) {
     });
     return response;
   } catch (error) {
-    console.error("Oturum oluşturulamadı:", error);
+    console.error("Personel girişi doğrulanamadı:", error);
     return NextResponse.json(
-      { error: "Oturum şu anda oluşturulamıyor." },
+      { error: "Giriş şu anda doğrulanamıyor." },
       { status: 500 },
     );
   }

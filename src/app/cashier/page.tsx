@@ -1,96 +1,207 @@
 "use client";
 
-import { ArrowLeft, Check, CreditCard, Loader2, Receipt, Wallet } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { LogoutButton } from "@/components/LogoutButton";
+import { BellRing, Check, CreditCard, Loader2, Receipt, Wallet } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EmptyState } from "@/components/EmptyState";
+import { LoadingSkeleton } from "@/components/LoadingSkeleton";
+import { formatTryMinorUnits, toMinorUnits } from "@/lib/money";
+import { playNotificationTone } from "@/lib/notification-tone";
+
+type PaymentMethod = "CASH" | "CREDIT_CARD" | "MEAL_CARD";
 
 type CashierItem = {
   id: string;
   quantity: number;
+  paidQuantity: number;
   note: string | null;
   unitPrice: string | number;
+  modifiers: { optionName: string; priceDelta: string | number }[];
   menuItem: { id: string; name: string };
 };
 
 type CashierOrder = {
   id: string;
+  orderNumber: number;
   status: string;
   createdAt: string;
-  totalAmount: string | number;
   items: CashierItem[];
 };
 
 type CashierTable = {
   id: string;
   number: number;
-  status: "OCCUPIED";
+  status: "OCCUPIED" | "BILL_REQUESTED";
+  sessionId: string;
+  checkId: string;
+  checkNumber: number;
+  totalAmount: string | number;
+  amountDue: string | number;
   orders: CashierOrder[];
 };
 
-const money = new Intl.NumberFormat("tr-TR", {
-  style: "currency",
-  currency: "TRY",
-  maximumFractionDigits: 2,
-});
+type CashierServiceRequest = {
+  id: string;
+  type: "REQUEST_BILL";
+  status: "PENDING" | "ACKNOWLEDGED";
+  createdAt: string;
+  table: { id: string; number: number };
+};
+
+function remainingQuantity(item: CashierItem) {
+  return Math.max(0, item.quantity - item.paidQuantity);
+}
+
+function itemUnitPrice(item: CashierItem) {
+  return toMinorUnits(item.unitPrice) +
+    item.modifiers.reduce((sum, modifier) => sum + toMinorUnits(modifier.priceDelta), 0);
+}
 
 export default function CashierPage() {
   const [tables, setTables] = useState<CashierTable[]>([]);
-  const [selectedTableId, setSelectedTableId] = useState("");
-  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [serviceRequests, setServiceRequests] = useState<CashierServiceRequest[]>([]);
+  const [selectedCheckId, setSelectedCheckId] = useState("");
+  const [selectedQuantities, setSelectedQuantities] = useState<Record<string, number>>({});
+  const [method, setMethod] = useState<PaymentMethod>("CASH");
   const [loading, setLoading] = useState(true);
   const [paying, setPaying] = useState(false);
   const [error, setError] = useState("");
+  const [syncError, setSyncError] = useState("");
   const [message, setMessage] = useState("");
+  const [connected, setConnected] = useState(false);
+  const [resolvingRequestId, setResolvingRequestId] = useState("");
+  const previousRequestIds = useRef<Set<string> | null>(null);
 
   const loadTables = useCallback(async () => {
-    const response = await fetch("/api/cashier", { cache: "no-store" });
-    if (!response.ok) throw new Error("Kasa bilgileri alınamadı.");
-    const data = (await response.json()) as CashierTable[];
+    const [tablesResponse, requestsResponse] = await Promise.all([
+      fetch("/api/cashier", { cache: "no-store" }),
+      fetch("/api/service-requests", { cache: "no-store" }),
+    ]);
+    if (!tablesResponse.ok || !requestsResponse.ok) {
+      throw new Error("Kasa bilgileri veya hesap çağrıları alınamadı.");
+    }
+    const [data, requests] = (await Promise.all([
+      tablesResponse.json(),
+      requestsResponse.json(),
+    ])) as [CashierTable[], CashierServiceRequest[]];
     setTables(data);
-    setSelectedTableId((current) =>
-      data.some((table) => table.id === current) ? current : data[0]?.id ?? "",
+    const currentRequestIds = new Set(requests.map((request) => request.id));
+    if (
+      previousRequestIds.current &&
+      requests.some((request) => !previousRequestIds.current!.has(request.id))
+    ) {
+      playNotificationTone();
+    }
+    previousRequestIds.current = currentRequestIds;
+    setServiceRequests(requests);
+    setSelectedCheckId((current) =>
+      data.some((table) => table.checkId === current)
+        ? current
+        : data[0]?.checkId ?? "",
     );
-    setSelectedItemIds([]);
+    const payableItems = new Map(
+      data.flatMap((table) =>
+        table.orders.flatMap((order) =>
+          order.items.map((item) => [item.id, remainingQuantity(item)] as const),
+        ),
+      ),
+    );
+    setSelectedQuantities((current) =>
+      Object.fromEntries(
+        Object.entries(current).filter(
+          ([id, quantity]) => (payableItems.get(id) ?? 0) >= quantity,
+        ),
+      ),
+    );
+    setConnected(true);
+    setSyncError("");
   }, []);
+
+  async function resolveServiceRequest(requestId: string) {
+    setResolvingRequestId(requestId);
+    setError("");
+    try {
+      const response = await fetch(`/api/service-requests/${requestId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "RESOLVED" }),
+      });
+      if (!response.ok) {
+        const result = (await response.json()) as { error?: string };
+        throw new Error(result.error ?? "Hesap çağrısı kapatılamadı.");
+      }
+      setServiceRequests((current) =>
+        current.filter((request) => request.id !== requestId),
+      );
+      await loadTables();
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Hesap çağrısı kapatılamadı.",
+      );
+    } finally {
+      setResolvingRequestId("");
+    }
+  }
 
   useEffect(() => {
     let active = true;
-    async function load() {
+    let timer: number | undefined;
+
+    async function poll() {
       try {
         await loadTables();
       } catch {
-        if (active) setError("Masalar yüklenemedi. Lütfen tekrar deneyin.");
+        if (active) {
+          setConnected(false);
+          setSyncError("Kasa bağlantısı kesildi. Yeniden bağlanılıyor...");
+        }
       } finally {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          timer = window.setTimeout(poll, 4000);
+        }
       }
     }
-    void load();
-    return () => { active = false; };
+    void poll();
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, [loadTables]);
 
-  const selectedTable = tables.find((table) => table.id === selectedTableId) ?? null;
+  const selectedTable = tables.find((table) => table.checkId === selectedCheckId) ?? null;
   const billItems = useMemo(
-    () => selectedTable?.orders.flatMap((order) => order.items) ?? [],
+    () =>
+      selectedTable?.orders.flatMap((order) =>
+        order.items.filter((item) => remainingQuantity(item) > 0),
+      ) ?? [],
     [selectedTable],
   );
-  const total = billItems.reduce(
-    (sum, item) => sum + Number(item.unitPrice) * item.quantity,
+  const total = toMinorUnits(selectedTable?.amountDue ?? 0);
+  const selectedTotal = billItems.reduce(
+    (sum, item) =>
+      sum + itemUnitPrice(item) * (selectedQuantities[item.id] ?? 0),
     0,
   );
-  const selectedTotal = billItems
-    .filter((item) => selectedItemIds.includes(item.id))
-    .reduce((sum, item) => sum + Number(item.unitPrice) * item.quantity, 0);
 
-  function toggleItem(itemId: string) {
-    setSelectedItemIds((current) =>
-      current.includes(itemId)
-        ? current.filter((id) => id !== itemId)
-        : [...current, itemId],
-    );
+  function setItemQuantity(item: CashierItem, quantity: number) {
+    const max = remainingQuantity(item);
+    const next = Math.max(0, Math.min(max, quantity));
+    setSelectedQuantities((current) => {
+      const updated = { ...current };
+      if (next === 0) delete updated[item.id];
+      else updated[item.id] = next;
+      return updated;
+    });
   }
 
   async function submitPayment(mode: "FULL" | "PARTIAL") {
-    if (!selectedTable || paying || (mode === "PARTIAL" && selectedItemIds.length === 0)) return;
+    if (
+      !selectedTable ||
+      paying ||
+      (mode === "PARTIAL" && Object.keys(selectedQuantities).length === 0)
+    ) return;
     setPaying(true);
     setError("");
     setMessage("");
@@ -100,17 +211,30 @@ export default function CashierPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode,
-          tableId: selectedTable.id,
-          ...(mode === "PARTIAL" ? { itemIds: selectedItemIds } : {}),
+          checkId: selectedTable.checkId,
+          method,
+          ...(mode === "PARTIAL"
+            ? {
+                items: Object.entries(selectedQuantities).map(([itemId, quantity]) => ({
+                  itemId,
+                  quantity,
+                })),
+              }
+            : {}),
         }),
       });
-      const result = (await response.json()) as { error?: string; closed?: boolean };
+      const result = (await response.json()) as {
+        error?: string;
+        closed?: boolean;
+        paidAmount?: string;
+      };
       if (!response.ok) throw new Error(result.error ?? "Ödeme tamamlanamadı.");
       setMessage(
-        mode === "FULL" || result.closed
-          ? `Masa ${selectedTable.number} hesabı kapatıldı.`
-          : "Seçilen ürünlerin tahsilatı tamamlandı.",
+        result.closed
+          ? `Masa ${selectedTable.number} adisyonu kapatıldı.`
+          : `${formatTryMinorUnits(toMinorUnits(result.paidAmount ?? 0))} tahsil edildi.`,
       );
+      setSelectedQuantities({});
       await loadTables();
     } catch (paymentError) {
       setError(
@@ -125,44 +249,65 @@ export default function CashierPage() {
 
   return (
     <main className="cashier-page">
-      <header className="ops-header">
-        <a className="ops-back" href="/"><ArrowLeft size={17} /> Kontrol Paneli</a>
-        <a className="brand-mark" href="/" aria-label="Lokanta kontrol paneli">
-          <span className="brand-icon"><Receipt size={18} /></span>
-          <span>lokanta<span className="brand-dot">.</span></span>
-        </a>
-        <div className="ops-header-actions"><div className="cashier-header-label"><span /> KASA</div><LogoutButton /></div>
-      </header>
-
       <section className="cashier-layout">
         <aside className="cashier-sidebar">
           <div className="cashier-sidebar-title">
-            <div><span className="eyebrow muted-eyebrow">HESAPLAR</span><h1>Aktif Masalar</h1></div>
+            <div><span className="eyebrow muted-eyebrow">AÇIK ADİSYONLAR</span><h1>Aktif Masalar</h1></div>
             <span className="table-count">{tables.length}</span>
           </div>
+          <div className={`cashier-live-status ${connected ? "connected" : ""}`}>
+            <span /> {connected ? "Canlı Bağlantı" : "Bağlanıyor"}
+          </div>
+          {serviceRequests.length > 0 && (
+            <section className="cashier-request-panel" aria-label="Hesap istekleri">
+              <h2><BellRing size={16} /> Hesap İstekleri <span>{serviceRequests.length}</span></h2>
+              {serviceRequests.map((request) => (
+                <article className="cashier-request-card" key={request.id}>
+                  <strong>Masa {request.table.number}</strong>
+                  <small>{request.status === "ACKNOWLEDGED" ? "İlgileniliyor" : "Hesap bekliyor"}</small>
+                  <button
+                    type="button"
+                    aria-label={`Masa ${request.table.number} hesap isteğini kapat`}
+                    disabled={resolvingRequestId === request.id}
+                    onClick={() => void resolveServiceRequest(request.id)}
+                  >
+                    {resolvingRequestId === request.id ? <Loader2 className="spin" size={14} /> : <Check size={14} />}
+                    İlgilenildi
+                  </button>
+                </article>
+              ))}
+            </section>
+          )}
+          {syncError && <p className="inline-error" role="alert">{syncError}</p>}
           {loading ? (
-            <div className="ops-loading small-loading"><Loader2 className="spin" /> Yükleniyor</div>
+            <LoadingSkeleton count={3} compact label="Masalar yükleniyor" />
           ) : tables.length === 0 ? (
-            <p className="cashier-no-tables">Şu anda açık masa yok.</p>
+            <EmptyState
+              icon={<Receipt size={25} />}
+              title="Açık adisyon yok"
+              description="Yeni sipariş geldiğinde masa burada görünür."
+              className="cashier-sidebar-empty"
+            />
           ) : (
             <div className="cashier-table-list">
-              {tables.map((table) => {
-                const tableTotal = table.orders.flatMap((order) => order.items).reduce(
-                  (sum, item) => sum + Number(item.unitPrice) * item.quantity,
-                  0,
-                );
-                return (
-                  <button
-                    className={`cashier-table-option ${table.id === selectedTableId ? "active" : ""}`}
-                    key={table.id}
-                    onClick={() => { setSelectedTableId(table.id); setSelectedItemIds([]); setMessage(""); }}
-                  >
-                    <span className="cashier-table-icon"><Receipt size={18} /></span>
-                    <span className="cashier-table-copy"><strong>Masa {table.number}</strong><small>{table.orders.length} açık sipariş</small></span>
-                    <b>{money.format(tableTotal)}</b>
-                  </button>
-                );
-              })}
+              {tables.map((table) => (
+                <button
+                  className={`cashier-table-option ${table.checkId === selectedCheckId ? "active" : ""}`}
+                  key={table.checkId}
+                  onClick={() => {
+                    setSelectedCheckId(table.checkId);
+                    setSelectedQuantities({});
+                    setMessage("");
+                  }}
+                >
+                  <span className="cashier-table-icon"><Receipt size={18} /></span>
+                  <span className="cashier-table-copy">
+                    <strong>Masa {table.number}</strong>
+                    <small>Adisyon #{table.checkNumber}{table.status === "BILL_REQUESTED" ? " · Hesap istendi" : ""}</small>
+                  </span>
+                  <b>{formatTryMinorUnits(toMinorUnits(table.amountDue))}</b>
+                </button>
+              ))}
             </div>
           )}
         </aside>
@@ -173,41 +318,85 @@ export default function CashierPage() {
           {!loading && selectedTable ? (
             <>
               <div className="bill-heading">
-                <div><span className="eyebrow muted-eyebrow">ADİSYON DETAYI</span><h2>Masa {selectedTable.number}</h2></div>
+                <div>
+                  <span className="eyebrow muted-eyebrow">ADİSYON #{selectedTable.checkNumber}</span>
+                  <h2>Masa {selectedTable.number}</h2>
+                </div>
                 <span className="bill-open-label"><span /> Hesap Açık</span>
               </div>
               <div className="bill-items">
                 {selectedTable.orders.map((order) => (
                   <section className="bill-order" key={order.id}>
                     <div className="bill-order-heading">
-                      <strong>Sipariş</strong>
+                      <strong>Sipariş Turu #{order.orderNumber}</strong>
                       <span>{new Date(order.createdAt).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" })}</span>
                     </div>
-                    {order.items.map((item) => (
-                      <label className="bill-item" key={item.id}>
-                        <input
-                          type="checkbox"
-                          checked={selectedItemIds.includes(item.id)}
-                          onChange={() => toggleItem(item.id)}
-                        />
-                        <span className="bill-item-name"><strong>{item.quantity}× {item.menuItem.name}</strong>{item.note && <small>Not: {item.note}</small>}</span>
-                        <span className="bill-item-price">{money.format(Number(item.unitPrice) * item.quantity)}</span>
-                      </label>
-                    ))}
+                    {order.items.map((item) => {
+                      const remaining = remainingQuantity(item);
+                      if (remaining === 0) return null;
+                      const selected = selectedQuantities[item.id] ?? 0;
+                      return (
+                        <div className="bill-item" key={item.id}>
+                          <input
+                            type="checkbox"
+                            aria-label={`${item.menuItem.name} seç`}
+                            checked={selected === remaining}
+                            onChange={() => setItemQuantity(item, selected === remaining ? 0 : remaining)}
+                          />
+                          <span className="bill-item-name">
+                            <strong>{item.quantity}× {item.menuItem.name}</strong>
+                            {item.paidQuantity > 0 && <small>{item.paidQuantity} adet ödendi · {remaining} adet kaldı</small>}
+                            {item.modifiers.length > 0 && <small>{item.modifiers.map((modifier) => modifier.optionName).join(", ")}</small>}
+                            {item.note && <small>Not: {item.note}</small>}
+                          </span>
+                          <span className="bill-item-price">
+                            {formatTryMinorUnits(itemUnitPrice(item) * remaining)}
+                          </span>
+                          <div className="quantity-control">
+                            <button
+                              onClick={() => setItemQuantity(item, selected - 1)}
+                              disabled={selected === 0}
+                              aria-label={`${item.menuItem.name} tahsilat adedini azalt`}
+                            >
+                              <span aria-hidden="true">−</span>
+                            </button>
+                            <span>{selected}</span>
+                            <button
+                              onClick={() => setItemQuantity(item, selected + 1)}
+                              disabled={selected === remaining}
+                              aria-label={`${item.menuItem.name} tahsilat adedini artır`}
+                            >
+                              <span aria-hidden="true">+</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </section>
                 ))}
-                {billItems.length === 0 && <div className="cashier-empty-bill">Bu masada ödenmemiş ürün bulunmuyor.</div>}
+                {billItems.length === 0 && <div className="cashier-empty-bill">Bu adisyonda ödenmemiş ürün bulunmuyor.</div>}
               </div>
               <div className="bill-payment">
-                <div className="selected-total"><span>Seçilen ürünler</span><strong>{money.format(selectedTotal)}</strong></div>
-                <div className="bill-total"><span>Ödenecek Toplam</span><strong>{money.format(total)}</strong></div>
+                <label className="admin-field cashier-payment-method">
+                  <span>Tahsilat yöntemi</span>
+                  <select
+                    value={method}
+                    onChange={(event) => setMethod(event.target.value as PaymentMethod)}
+                  >
+                    <option value="CASH">Nakit</option>
+                    <option value="CREDIT_CARD">Kredi kartı</option>
+                    <option value="MEAL_CARD">Yemek kartı</option>
+                  </select>
+                </label>
+                <div className="selected-total"><span>Seçilen ürünler</span><strong>{formatTryMinorUnits(selectedTotal)}</strong></div>
+                <div className="bill-total"><span>Adisyon bakiyesi</span><strong>{formatTryMinorUnits(total)}</strong></div>
                 <button
                   className="partial-pay-button"
-                  disabled={paying || selectedItemIds.length === 0}
+                  disabled={paying || Object.keys(selectedQuantities).length === 0}
                   onClick={() => void submitPayment("PARTIAL")}
                 >
                   {paying ? <Loader2 className="spin" size={17} /> : <Wallet size={17} />}
-                  Seçilenleri Tahsil Et <small>(Alman Usulü)</small>
+                  Seçilen adetleri tahsil et
                 </button>
                 <button
                   className="full-pay-button"
@@ -215,17 +404,18 @@ export default function CashierPage() {
                   onClick={() => void submitPayment("FULL")}
                 >
                   {paying ? <Loader2 className="spin" size={17} /> : <CreditCard size={17} />}
-                  Tüm Hesabı Kapat (Nakit / Kart)
+                  Tüm adisyonu tahsil et
                 </button>
               </div>
             </>
           ) : !loading ? (
-            <div className="ops-empty cashier-empty">
-              <span className="empty-illustration"><Receipt size={28} /></span>
-              <h2>Ödenecek adisyon yok</h2>
-              <p>Aktif bir masa seçtiğinizde adisyon burada görünür.</p>
-            </div>
-          ) : null}
+            <EmptyState
+              icon={<Receipt size={28} />}
+              title="Ödenecek adisyon yok"
+              description="Aktif bir masa seçtiğinizde adisyon burada görünür."
+              className="cashier-empty"
+            />
+          ) : <LoadingSkeleton count={2} label="Adisyon yükleniyor" />}
         </section>
       </section>
     </main>

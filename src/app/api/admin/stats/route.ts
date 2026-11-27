@@ -4,37 +4,68 @@ import { prisma } from "@/lib/prisma";
 export const runtime = "nodejs";
 
 function getTurkeyDayRange(now: Date) {
-  // Group daily reports by the restaurant's Turkey-local calendar day (UTC+3).
-  const turkeyOffsetMs = 3 * 60 * 60 * 1000;
-  const turkeyTime = new Date(now.getTime() + turkeyOffsetMs);
-  const start = new Date(
-    Date.UTC(
-      turkeyTime.getUTCFullYear(),
-      turkeyTime.getUTCMonth(),
-      turkeyTime.getUTCDate(),
-    ) - turkeyOffsetMs,
-  );
+  const timeZone = "Europe/Istanbul";
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  const partsFor = (date: Date) =>
+    Object.fromEntries(
+      formatter
+        .formatToParts(date)
+        .filter((part) => part.type !== "literal")
+        .map((part) => [part.type, Number(part.value)]),
+    );
+  const localParts = partsFor(now);
+  const localDay = Date.UTC(localParts.year, localParts.month - 1, localParts.day);
+  const localNextDay = localDay + 24 * 60 * 60 * 1000;
+  const utcForLocalMidnight = (localMidnight: number) => {
+    let utcGuess = localMidnight;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const actual = partsFor(new Date(utcGuess));
+      const actualAsUtc = Date.UTC(
+        actual.year,
+        actual.month - 1,
+        actual.day,
+        actual.hour,
+        actual.minute,
+        actual.second,
+      );
+      utcGuess += localMidnight - actualAsUtc;
+    }
+    return new Date(utcGuess);
+  };
 
-  return { start, end: new Date(start.getTime() + 24 * 60 * 60 * 1000) };
+  return {
+    start: utcForLocalMidnight(localDay),
+    end: utcForLocalMidnight(localNextDay),
+  };
 }
 
 export async function GET() {
   const { start, end } = getTurkeyDayRange(new Date());
-  const todayPaidOrders = {
+  const todayPaidChecks = {
     status: "PAID" as const,
-    createdAt: { gte: start, lt: end },
+    paidAt: { gte: start, lt: end },
   };
+  const todayPayments = { createdAt: { gte: start, lt: end } };
 
   try {
-    const [revenue, completedOrders, popularGroups] = await prisma.$transaction([
-      prisma.order.aggregate({
-        where: todayPaidOrders,
-        _sum: { totalAmount: true },
+    const [revenue, completedChecks, popularGroups] = await prisma.$transaction([
+      prisma.payment.aggregate({
+        where: todayPayments,
+        _sum: { amount: true },
       }),
-      prisma.order.count({ where: todayPaidOrders }),
+      prisma.check.count({ where: todayPaidChecks }),
       prisma.orderItem.groupBy({
         by: ["menuItemId"],
-        where: { order: { is: todayPaidOrders } },
+        where: { order: { check: todayPaidChecks } },
         _sum: { quantity: true },
         orderBy: { _sum: { quantity: "desc" } },
         take: 5,
@@ -48,8 +79,8 @@ export async function GET() {
     const namesById = new Map(popularItems.map((item) => [item.id, item.name]));
 
     return NextResponse.json({
-      revenue: revenue._sum.totalAmount?.toString() ?? "0.00",
-      completedOrders,
+      revenue: revenue._sum.amount?.toString() ?? "0.00",
+      completedOrders: completedChecks,
       topProducts: popularGroups.map((item) => ({
         id: item.menuItemId,
         name: namesById.get(item.menuItemId) ?? "Ürün",

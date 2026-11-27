@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 
@@ -6,17 +7,36 @@ export const runtime = "nodejs";
 export async function GET() {
   try {
     const tables = await prisma.table.findMany({
-      where: { status: "OCCUPIED" },
+      where: {
+        status: { in: ["OCCUPIED", "BILL_REQUESTED"] },
+        isActive: true,
+      },
       orderBy: { number: "asc" },
       include: {
-        orders: {
-          where: { status: { not: "PAID" } },
-          orderBy: { createdAt: "asc" },
+        sessions: {
+          where: { status: "OPEN" },
+          orderBy: { openedAt: "asc" },
+          take: 1,
           include: {
-            items: {
-              where: { isPaid: false },
+            checks: {
+              where: { status: "OPEN" },
+              orderBy: { checkNumber: "asc" },
               include: {
-                menuItem: { select: { id: true, name: true } },
+                payments: { select: { amount: true } },
+                orders: {
+                  where: { status: { notIn: ["CANCELLED", "PAID"] } },
+                  orderBy: { orderNumber: "asc" },
+                  include: {
+                    items: {
+                      include: {
+                        menuItem: { select: { id: true, name: true } },
+                        modifiers: {
+                          select: { optionName: true, priceDelta: true },
+                        },
+                      },
+                    },
+                  },
+                },
               },
             },
           },
@@ -24,7 +44,29 @@ export async function GET() {
       },
     });
 
-    return NextResponse.json(tables);
+    return NextResponse.json(
+      tables.flatMap((table) =>
+        table.sessions.flatMap((session) =>
+          session.checks.map((check) => {
+            const paidAmount = check.payments.reduce(
+              (sum, payment) => sum.add(payment.amount),
+              new Prisma.Decimal(0),
+            );
+            return {
+              id: table.id,
+              number: table.number,
+              status: table.status,
+              sessionId: session.id,
+              checkId: check.id,
+              checkNumber: check.checkNumber,
+              totalAmount: check.totalAmount,
+              amountDue: check.totalAmount.sub(paidAmount).toFixed(2),
+              orders: check.orders,
+            };
+          }),
+        ),
+      ),
+    );
   } catch (error) {
     console.error("Kasa bilgileri yüklenirken hata oluştu:", error);
     return NextResponse.json(

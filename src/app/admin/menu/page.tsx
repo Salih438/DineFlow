@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  ArrowLeft,
   BarChart3,
   CircleDollarSign,
   Loader2,
@@ -12,9 +11,11 @@ import {
   TrendingUp,
   Utensils,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { LogoutButton } from "@/components/LogoutButton";
+import { EmptyState } from "@/components/EmptyState";
+import { LoadingSkeleton } from "@/components/LoadingSkeleton";
+import { formatTryMinorUnits, toMinorUnits } from "@/lib/money";
 
 type AdminMenuItem = {
   id: string;
@@ -39,12 +40,6 @@ type AdminStats = {
   topProducts: { id: string; name: string; quantity: number }[];
 };
 
-const money = new Intl.NumberFormat("tr-TR", {
-  style: "currency",
-  currency: "TRY",
-  maximumFractionDigits: 2,
-});
-
 export default function AdminMenuPage() {
   const [categories, setCategories] = useState<AdminCategory[]>([]);
   const [stats, setStats] = useState<AdminStats | null>(null);
@@ -53,7 +48,9 @@ export default function AdminMenuPage() {
   const [savingProduct, setSavingProduct] = useState(false);
   const [busyItemId, setBusyItemId] = useState("");
   const [error, setError] = useState("");
+  const [syncError, setSyncError] = useState("");
   const [notice, setNotice] = useState("");
+  const [connected, setConnected] = useState(false);
   const [categoryName, setCategoryName] = useState("");
   const [categorySortOrder, setCategorySortOrder] = useState("0");
   const [productName, setProductName] = useState("");
@@ -62,8 +59,9 @@ export default function AdminMenuPage() {
   const [productCategoryId, setProductCategoryId] = useState("");
   const [productImageUrl, setProductImageUrl] = useState("");
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
+  const dirtyPriceIds = useRef(new Set<string>());
 
-  const refreshData = useCallback(async () => {
+  const refreshData = useCallback(async (preservePriceDrafts = false) => {
     const [menuResponse, statsResponse] = await Promise.all([
       fetch("/api/admin/menu", { cache: "no-store" }),
       fetch("/api/admin/stats", { cache: "no-store" }),
@@ -84,28 +82,51 @@ export default function AdminMenuPage() {
         ? current
         : menuData[0]?.id ?? "",
     );
-    setPriceDrafts(
+    setPriceDrafts((current) =>
       Object.fromEntries(
         menuData.flatMap((category) =>
-          category.menuItems.map((item) => [item.id, String(item.price)]),
+          category.menuItems.map((item) => [
+            item.id,
+            preservePriceDrafts && dirtyPriceIds.current.has(item.id)
+              ? current[item.id] ?? String(item.price)
+              : String(item.price),
+          ]),
         ),
       ),
     );
+    if (!preservePriceDrafts) dirtyPriceIds.current.clear();
   }, []);
 
   useEffect(() => {
     let active = true;
-    async function load() {
+    let timer: number | undefined;
+    let firstLoad = true;
+
+    async function poll() {
       try {
-        await refreshData();
+        await refreshData(!firstLoad);
+        firstLoad = false;
+        if (active) {
+          setConnected(true);
+          setSyncError("");
+        }
       } catch {
-        if (active) setError("Yönetim verileri yüklenemedi. Lütfen tekrar deneyin.");
+        if (active) {
+          setConnected(false);
+          setSyncError("Canlı menü bağlantısı kesildi. Yeniden bağlanılıyor...");
+        }
       } finally {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          timer = window.setTimeout(poll, 4000);
+        }
       }
     }
-    void load();
-    return () => { active = false; };
+    void poll();
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, [refreshData]);
 
   async function readError(response: Response, fallback: string) {
@@ -197,6 +218,7 @@ export default function AdminMenuPage() {
         ...current,
         [updatedItem.id]: String(updatedItem.price),
       }));
+      dirtyPriceIds.current.delete(updatedItem.id);
       setNotice(
         update.isAvailable === undefined
           ? `${updatedItem.name} fiyatı güncellendi.`
@@ -223,6 +245,7 @@ export default function AdminMenuPage() {
         menuItem?: AdminMenuItem;
       };
       if (result.deleted) {
+        dirtyPriceIds.current.delete(item.id);
         setCategories((current) =>
           current.map((category) => ({
             ...category,
@@ -253,15 +276,6 @@ export default function AdminMenuPage() {
 
   return (
     <main className="admin-menu-page">
-      <header className="ops-header">
-        <a className="ops-back" href="/"><ArrowLeft size={17} /> Kontrol Paneli</a>
-        <a className="brand-mark" href="/" aria-label="Lokanta kontrol paneli">
-          <span className="brand-icon"><Utensils size={18} /></span>
-          <span>lokanta<span className="brand-dot">.</span></span>
-        </a>
-        <div className="ops-header-actions"><div className="cashier-header-label"><span /> YÖNETİCİ</div><LogoutButton /></div>
-      </header>
-
       <section className="admin-menu-content">
         <div className="admin-menu-heading">
           <div>
@@ -269,16 +283,20 @@ export default function AdminMenuPage() {
             <h1>Menü Yönetimi</h1>
             <p>Ürünlerinizi güncelleyin, günlük satış performansınızı takip edin.</p>
           </div>
-          <span className="admin-date-label">{new Date().toLocaleDateString("tr-TR", { day: "numeric", month: "long", year: "numeric" })}</span>
+          <div className="admin-heading-meta">
+            <span className={`cashier-live-status ${connected ? "connected" : ""}`}><span /> {connected ? "Canlı Bağlantı" : "Bağlanıyor"}</span>
+            <span className="admin-date-label">{new Date().toLocaleDateString("tr-TR", { day: "numeric", month: "long", year: "numeric" })}</span>
+          </div>
         </div>
 
         {error && <div className="ops-alert" role="alert">{error}</div>}
+        {syncError && <div className="ops-alert" role="alert">{syncError}</div>}
         {notice && <div className="ops-success" role="status">{notice}</div>}
 
         <section className="admin-stats-grid" aria-label="Günlük özet">
           <article className="admin-stat-card">
             <span className="admin-stat-icon admin-stat-revenue"><CircleDollarSign size={20} /></span>
-            <span className="admin-stat-copy"><small>GÜNLÜK TOPLAM CİRO</small><strong>{loading ? "—" : money.format(Number(stats?.revenue ?? 0))}</strong><em>Bugün ödenen siparişler</em></span>
+            <span className="admin-stat-copy"><small>GÜNLÜK TOPLAM CİRO</small><strong>{loading ? "—" : formatTryMinorUnits(toMinorUnits(stats?.revenue ?? 0))}</strong><em>Bugün ödenen siparişler</em></span>
           </article>
           <article className="admin-stat-card">
             <span className="admin-stat-icon admin-stat-orders"><BarChart3 size={20} /></span>
@@ -321,9 +339,14 @@ export default function AdminMenuPage() {
             <span>{itemCount} ürün</span>
           </div>
           {loading ? (
-            <div className="ops-loading"><Loader2 className="spin" /> Menü yükleniyor...</div>
+            <LoadingSkeleton count={4} label="Menü yükleniyor" />
           ) : categories.length === 0 ? (
-            <div className="admin-empty">Ürün eklemek için önce bir kategori oluşturun.</div>
+            <EmptyState
+              icon={<Utensils size={26} />}
+              title="Menü henüz hazır değil"
+              description="Ürün eklemeye başlamadan önce bir kategori oluşturun."
+              className="admin-empty-state-card"
+            />
           ) : (
             <div className="admin-category-list">
               {categories.map((category) => (
@@ -340,7 +363,10 @@ export default function AdminMenuPage() {
                         <article className={`admin-item-row ${item.isAvailable ? "" : "item-unavailable"}`} key={item.id}>
                           <span className="admin-item-icon"><Utensils size={16} /></span>
                           <div className="admin-item-details"><strong>{item.name}</strong><small>{item.description || "Açıklama eklenmemiş"}</small></div>
-                          <label className="quick-price-field"><span>₺</span><input aria-label={`${item.name} fiyatı`} type="number" min="0.01" max="99999999.99" step="0.01" value={priceDrafts[item.id] ?? String(item.price)} onChange={(event) => setPriceDrafts((current) => ({ ...current, [item.id]: event.target.value }))} /></label>
+                          <label className="quick-price-field"><span>₺</span><input aria-label={`${item.name} fiyatı`} type="number" min="0.01" max="99999999.99" step="0.01" value={priceDrafts[item.id] ?? String(item.price)} onChange={(event) => {
+                            dirtyPriceIds.current.add(item.id);
+                            setPriceDrafts((current) => ({ ...current, [item.id]: event.target.value }));
+                          }} /></label>
                           <button
                             className="price-save-button"
                             aria-label={`${item.name} fiyatını kaydet`}
