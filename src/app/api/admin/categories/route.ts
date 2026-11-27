@@ -1,0 +1,59 @@
+import { Prisma } from "@prisma/client";
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+
+export const runtime = "nodejs";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+export async function POST(request: Request) {
+  let body: unknown;
+
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Geçersiz JSON gövdesi." }, { status: 400 });
+  }
+
+  if (
+    !isRecord(body) ||
+    typeof body.name !== "string" ||
+    body.name.trim().length === 0 ||
+    (body.sortOrder !== undefined &&
+      (typeof body.sortOrder !== "number" || !Number.isSafeInteger(body.sortOrder)))
+  ) {
+    return NextResponse.json(
+      { error: "Kategori adı ve geçerli bir sıralama değeri gereklidir." },
+      { status: 400 },
+    );
+  }
+
+  try {
+    const category = await prisma.category.create({
+      data: {
+        name: body.name.trim(),
+        sortOrder: typeof body.sortOrder === "number" ? body.sortOrder : 0,
+      },
+    });
+
+    return NextResponse.json(category, { status: 201 });
+  } catch (error) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      return NextResponse.json(
+        { error: "Bu kategori adı zaten kullanılıyor." },
+        { status: 409 },
+      );
+    }
+
+    console.error("Kategori oluşturulurken hata oluştu:", error);
+    return NextResponse.json(
+      { error: "Kategori oluşturulamadı." },
+      { status: 500 },
+    );
+  }
+}

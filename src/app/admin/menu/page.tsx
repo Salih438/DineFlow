@@ -1,0 +1,376 @@
+"use client";
+
+import {
+  ArrowLeft,
+  BarChart3,
+  CircleDollarSign,
+  Loader2,
+  Plus,
+  Save,
+  Tags,
+  Trash2,
+  TrendingUp,
+  Utensils,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import type { FormEvent } from "react";
+import { LogoutButton } from "@/components/LogoutButton";
+
+type AdminMenuItem = {
+  id: string;
+  name: string;
+  description: string | null;
+  price: string | number;
+  imageUrl: string | null;
+  isAvailable: boolean;
+  categoryId: string;
+};
+
+type AdminCategory = {
+  id: string;
+  name: string;
+  sortOrder: number;
+  menuItems: AdminMenuItem[];
+};
+
+type AdminStats = {
+  revenue: string | number;
+  completedOrders: number;
+  topProducts: { id: string; name: string; quantity: number }[];
+};
+
+const money = new Intl.NumberFormat("tr-TR", {
+  style: "currency",
+  currency: "TRY",
+  maximumFractionDigits: 2,
+});
+
+export default function AdminMenuPage() {
+  const [categories, setCategories] = useState<AdminCategory[]>([]);
+  const [stats, setStats] = useState<AdminStats | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [savingCategory, setSavingCategory] = useState(false);
+  const [savingProduct, setSavingProduct] = useState(false);
+  const [busyItemId, setBusyItemId] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [categoryName, setCategoryName] = useState("");
+  const [categorySortOrder, setCategorySortOrder] = useState("0");
+  const [productName, setProductName] = useState("");
+  const [productDescription, setProductDescription] = useState("");
+  const [productPrice, setProductPrice] = useState("");
+  const [productCategoryId, setProductCategoryId] = useState("");
+  const [productImageUrl, setProductImageUrl] = useState("");
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
+
+  const refreshData = useCallback(async () => {
+    const [menuResponse, statsResponse] = await Promise.all([
+      fetch("/api/admin/menu", { cache: "no-store" }),
+      fetch("/api/admin/stats", { cache: "no-store" }),
+    ]);
+    if (!menuResponse.ok || !statsResponse.ok) {
+      throw new Error("Menü veya günlük rapor verileri alınamadı.");
+    }
+
+    const [menuData, statsData] = (await Promise.all([
+      menuResponse.json(),
+      statsResponse.json(),
+    ])) as [AdminCategory[], AdminStats];
+
+    setCategories(menuData);
+    setStats(statsData);
+    setProductCategoryId((current) =>
+      menuData.some((category) => category.id === current)
+        ? current
+        : menuData[0]?.id ?? "",
+    );
+    setPriceDrafts(
+      Object.fromEntries(
+        menuData.flatMap((category) =>
+          category.menuItems.map((item) => [item.id, String(item.price)]),
+        ),
+      ),
+    );
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      try {
+        await refreshData();
+      } catch {
+        if (active) setError("Yönetim verileri yüklenemedi. Lütfen tekrar deneyin.");
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void load();
+    return () => { active = false; };
+  }, [refreshData]);
+
+  async function readError(response: Response, fallback: string) {
+    const result = (await response.json()) as { error?: string };
+    return result.error ?? fallback;
+  }
+
+  async function addCategory(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSavingCategory(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch("/api/admin/categories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: categoryName,
+          sortOrder: Number(categorySortOrder),
+        }),
+      });
+      if (!response.ok) throw new Error(await readError(response, "Kategori eklenemedi."));
+      const category = (await response.json()) as AdminCategory;
+      setCategoryName("");
+      setCategorySortOrder(String(category.sortOrder + 1));
+      setProductCategoryId(category.id);
+      await refreshData();
+      setNotice(`"${category.name}" kategorisi eklendi.`);
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Kategori eklenemedi.");
+    } finally {
+      setSavingCategory(false);
+    }
+  }
+
+  async function addProduct(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSavingProduct(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch("/api/admin/menu", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: productName,
+          description: productDescription || null,
+          price: Number(productPrice),
+          categoryId: productCategoryId,
+          imageUrl: productImageUrl || null,
+          isAvailable: true,
+        }),
+      });
+      if (!response.ok) throw new Error(await readError(response, "Ürün eklenemedi."));
+      setProductName("");
+      setProductDescription("");
+      setProductPrice("");
+      setProductImageUrl("");
+      await refreshData();
+      setNotice("Yeni ürün menüye eklendi.");
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Ürün eklenemedi.");
+    } finally {
+      setSavingProduct(false);
+    }
+  }
+
+  async function patchItem(item: AdminMenuItem, update: { price?: number; isAvailable?: boolean }) {
+    setBusyItemId(item.id);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch(`/api/admin/menu/${item.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(update),
+      });
+      if (!response.ok) throw new Error(await readError(response, "Ürün güncellenemedi."));
+      const updatedItem = (await response.json()) as AdminMenuItem;
+      setCategories((current) =>
+        current.map((category) => ({
+          ...category,
+          menuItems: category.menuItems.map((menuItem) =>
+            menuItem.id === updatedItem.id ? updatedItem : menuItem,
+          ),
+        })),
+      );
+      setPriceDrafts((current) => ({
+        ...current,
+        [updatedItem.id]: String(updatedItem.price),
+      }));
+      setNotice(
+        update.isAvailable === undefined
+          ? `${updatedItem.name} fiyatı güncellendi.`
+          : `${updatedItem.name} ${updatedItem.isAvailable ? "satışa açıldı" : "tükendi olarak işaretlendi"}.`,
+      );
+    } catch (updateError) {
+      setError(updateError instanceof Error ? updateError.message : "Ürün güncellenemedi.");
+    } finally {
+      setBusyItemId("");
+    }
+  }
+
+  async function removeItem(item: AdminMenuItem) {
+    if (!window.confirm(`"${item.name}" ürününü menüden kaldırmak istiyor musunuz?`)) return;
+    setBusyItemId(item.id);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch(`/api/admin/menu/${item.id}`, { method: "DELETE" });
+      if (!response.ok) throw new Error(await readError(response, "Ürün kaldırılamadı."));
+      const result = (await response.json()) as {
+        deleted: boolean;
+        message?: string;
+        menuItem?: AdminMenuItem;
+      };
+      if (result.deleted) {
+        setCategories((current) =>
+          current.map((category) => ({
+            ...category,
+            menuItems: category.menuItems.filter((menuItem) => menuItem.id !== item.id),
+          })),
+        );
+        setNotice(`${item.name} menüden silindi.`);
+      } else if (result.menuItem) {
+        setCategories((current) =>
+          current.map((category) => ({
+            ...category,
+            menuItems: category.menuItems.map((menuItem) =>
+              menuItem.id === item.id ? result.menuItem! : menuItem,
+            ),
+          })),
+        );
+        setNotice(result.message ?? `${item.name} satıştan kaldırıldı.`);
+      }
+    } catch (removeError) {
+      setError(removeError instanceof Error ? removeError.message : "Ürün kaldırılamadı.");
+    } finally {
+      setBusyItemId("");
+    }
+  }
+
+  const topProduct = stats?.topProducts[0];
+  const itemCount = categories.reduce((count, category) => count + category.menuItems.length, 0);
+
+  return (
+    <main className="admin-menu-page">
+      <header className="ops-header">
+        <a className="ops-back" href="/"><ArrowLeft size={17} /> Kontrol Paneli</a>
+        <a className="brand-mark" href="/" aria-label="Lokanta kontrol paneli">
+          <span className="brand-icon"><Utensils size={18} /></span>
+          <span>lokanta<span className="brand-dot">.</span></span>
+        </a>
+        <div className="ops-header-actions"><div className="cashier-header-label"><span /> YÖNETİCİ</div><LogoutButton /></div>
+      </header>
+
+      <section className="admin-menu-content">
+        <div className="admin-menu-heading">
+          <div>
+            <span className="eyebrow muted-eyebrow">MENÜ & İŞLETME PERFORMANSI</span>
+            <h1>Menü Yönetimi</h1>
+            <p>Ürünlerinizi güncelleyin, günlük satış performansınızı takip edin.</p>
+          </div>
+          <span className="admin-date-label">{new Date().toLocaleDateString("tr-TR", { day: "numeric", month: "long", year: "numeric" })}</span>
+        </div>
+
+        {error && <div className="ops-alert" role="alert">{error}</div>}
+        {notice && <div className="ops-success" role="status">{notice}</div>}
+
+        <section className="admin-stats-grid" aria-label="Günlük özet">
+          <article className="admin-stat-card">
+            <span className="admin-stat-icon admin-stat-revenue"><CircleDollarSign size={20} /></span>
+            <span className="admin-stat-copy"><small>GÜNLÜK TOPLAM CİRO</small><strong>{loading ? "—" : money.format(Number(stats?.revenue ?? 0))}</strong><em>Bugün ödenen siparişler</em></span>
+          </article>
+          <article className="admin-stat-card">
+            <span className="admin-stat-icon admin-stat-orders"><BarChart3 size={20} /></span>
+            <span className="admin-stat-copy"><small>KAPANAN ADİSYON</small><strong>{loading ? "—" : stats?.completedOrders ?? 0}</strong><em>Tamamlanan hesap sayısı</em></span>
+          </article>
+          <article className="admin-stat-card">
+            <span className="admin-stat-icon admin-stat-popular"><TrendingUp size={20} /></span>
+            <span className="admin-stat-copy"><small>EN POPÜLER ÜRÜN</small><strong className="popular-name">{loading ? "—" : topProduct?.name ?? "Henüz yok"}</strong><em>{topProduct ? `Bugün ${topProduct.quantity} adet sipariş` : "Bugün satış verisi yok"}</em></span>
+          </article>
+        </section>
+
+        <section className="admin-forms-grid">
+          <form className="admin-form-card category-form" onSubmit={(event) => void addCategory(event)}>
+            <div className="admin-form-title"><span className="form-icon"><Tags size={18} /></span><div><h2>Kategori Ekle</h2><p>Menüyü yeni bir başlıkla düzenleyin.</p></div></div>
+            <label className="admin-field"><span>Kategori adı</span><input required maxLength={100} value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="Örn. Kahvaltılıklar" /></label>
+            <label className="admin-field"><span>Sıralama</span><input type="number" step="1" value={categorySortOrder} onChange={(event) => setCategorySortOrder(event.target.value)} /></label>
+            <button className="admin-submit-button" type="submit" disabled={savingCategory}>
+              {savingCategory ? <Loader2 className="spin" size={16} /> : <Plus size={16} />} Kategori Oluştur
+            </button>
+          </form>
+
+          <form className="admin-form-card product-form" onSubmit={(event) => void addProduct(event)}>
+            <div className="admin-form-title"><span className="form-icon product-form-icon"><Utensils size={18} /></span><div><h2>Ürün Ekle</h2><p>Yeni lezzeti menünüze ekleyin.</p></div></div>
+            <div className="admin-form-fields">
+              <label className="admin-field"><span>Ürün adı</span><input required maxLength={150} value={productName} onChange={(event) => setProductName(event.target.value)} placeholder="Ürün adı" /></label>
+              <label className="admin-field"><span>Kategori</span><select required value={productCategoryId} onChange={(event) => setProductCategoryId(event.target.value)} disabled={categories.length === 0}><option value="" disabled>Kategori seçin</option>{categories.map((category) => <option value={category.id} key={category.id}>{category.name}</option>)}</select></label>
+              <label className="admin-field"><span>Fiyat (₺)</span><input required type="number" min="0.01" max="99999999.99" step="0.01" value={productPrice} onChange={(event) => setProductPrice(event.target.value)} placeholder="0,00" /></label>
+              <label className="admin-field"><span>Görsel URL (isteğe bağlı)</span><input type="url" value={productImageUrl} onChange={(event) => setProductImageUrl(event.target.value)} placeholder="https://..." /></label>
+              <label className="admin-field admin-field-wide"><span>Açıklama (isteğe bağlı)</span><input maxLength={500} value={productDescription} onChange={(event) => setProductDescription(event.target.value)} placeholder="Ürün açıklaması" /></label>
+            </div>
+            <button className="admin-submit-button" type="submit" disabled={savingProduct || categories.length === 0}>
+              {savingProduct ? <Loader2 className="spin" size={16} /> : <Plus size={16} />} Ürünü Menüye Ekle
+            </button>
+          </form>
+        </section>
+
+        <section className="admin-products-section">
+          <div className="admin-products-heading">
+            <div><span className="eyebrow muted-eyebrow">ÜRÜN KATALOĞU</span><h2>Menüdeki Ürünler</h2></div>
+            <span>{itemCount} ürün</span>
+          </div>
+          {loading ? (
+            <div className="ops-loading"><Loader2 className="spin" /> Menü yükleniyor...</div>
+          ) : categories.length === 0 ? (
+            <div className="admin-empty">Ürün eklemek için önce bir kategori oluşturun.</div>
+          ) : (
+            <div className="admin-category-list">
+              {categories.map((category) => (
+                <section className="admin-category-card" key={category.id}>
+                  <header className="admin-category-heading">
+                    <div><span className="category-sort-chip">{String(category.sortOrder).padStart(2, "0")}</span><h3>{category.name}</h3></div>
+                    <span>{category.menuItems.length} ürün</span>
+                  </header>
+                  {category.menuItems.length === 0 ? (
+                    <p className="admin-category-empty">Bu kategoride henüz ürün yok.</p>
+                  ) : (
+                    <div className="admin-item-list">
+                      {category.menuItems.map((item) => (
+                        <article className={`admin-item-row ${item.isAvailable ? "" : "item-unavailable"}`} key={item.id}>
+                          <span className="admin-item-icon"><Utensils size={16} /></span>
+                          <div className="admin-item-details"><strong>{item.name}</strong><small>{item.description || "Açıklama eklenmemiş"}</small></div>
+                          <label className="quick-price-field"><span>₺</span><input aria-label={`${item.name} fiyatı`} type="number" min="0.01" max="99999999.99" step="0.01" value={priceDrafts[item.id] ?? String(item.price)} onChange={(event) => setPriceDrafts((current) => ({ ...current, [item.id]: event.target.value }))} /></label>
+                          <button
+                            className="price-save-button"
+                            aria-label={`${item.name} fiyatını kaydet`}
+                            disabled={busyItemId === item.id || Number(priceDrafts[item.id]) === Number(item.price)}
+                            onClick={() => void patchItem(item, { price: Number(priceDrafts[item.id]) })}
+                          >
+                            {busyItemId === item.id ? <Loader2 className="spin" size={15} /> : <Save size={15} />}
+                          </button>
+                          <button
+                            className={`availability-toggle ${item.isAvailable ? "available" : ""}`}
+                            role="switch"
+                            aria-checked={item.isAvailable}
+                            aria-label={`${item.name}: ${item.isAvailable ? "Satışta" : "Tükendi"}`}
+                            disabled={busyItemId === item.id}
+                            onClick={() => void patchItem(item, { isAvailable: !item.isAvailable })}
+                          >
+                            <span />
+                          </button>
+                          <span className={`availability-label ${item.isAvailable ? "available-text" : ""}`}>{item.isAvailable ? "Satışta" : "Tükendi"}</span>
+                          <button className="remove-item-button" aria-label={`${item.name} ürününü kaldır`} disabled={busyItemId === item.id} onClick={() => void removeItem(item)}><Trash2 size={15} /></button>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              ))}
+            </div>
+          )}
+        </section>
+      </section>
+    </main>
+  );
+}
