@@ -1,5 +1,6 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { requireStaffSession } from "@/lib/request-session";
 
 export const runtime = "nodejs";
 
@@ -48,7 +49,14 @@ function getTurkeyDayRange(now: Date) {
   };
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireStaffSession(
+    request,
+    ["ADMIN"],
+    "Bu işlem için yönetici yetkisi gereklidir.",
+  );
+  if (!auth.ok) return auth.response;
+
   const { start, end } = getTurkeyDayRange(new Date());
   const todayPaidChecks = {
     status: "PAID" as const,
@@ -78,15 +86,17 @@ export async function GET() {
     });
     const namesById = new Map(popularItems.map((item) => [item.id, item.name]));
 
-    return NextResponse.json({
-      revenue: revenue._sum.amount?.toString() ?? "0.00",
-      completedOrders: completedChecks,
-      topProducts: popularGroups.map((item) => ({
-        id: item.menuItemId,
-        name: namesById.get(item.menuItemId) ?? "Ürün",
-        quantity: item._sum?.quantity ?? 0,
-      })),
-    });
+    return auth.syncResponseCookie(
+      NextResponse.json({
+        revenue: revenue._sum.amount?.toString() ?? "0.00",
+        completedOrders: completedChecks,
+        topProducts: popularGroups.map((item) => ({
+          id: item.menuItemId,
+          name: namesById.get(item.menuItemId) ?? "Ürün",
+          quantity: item._sum?.quantity ?? 0,
+        })),
+      }),
+    );
   } catch (error) {
     console.error("Günlük yönetici raporu hesaplanırken hata oluştu:", error);
     return NextResponse.json(

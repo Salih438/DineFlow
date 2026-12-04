@@ -1,17 +1,25 @@
 import { randomBytes } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { requireStaffSession } from "@/lib/request-session";
 
 export const runtime = "nodejs";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireStaffSession(
+    request,
+    ["ADMIN"],
+    "Bu işlem için yönetici yetkisi gereklidir.",
+  );
+  if (!auth.ok) return auth.response;
+
   try {
     const tables = await prisma.table.findMany({
       orderBy: { number: "asc" },
       include: { zone: { select: { id: true, name: true } } },
     });
-    return NextResponse.json(tables);
+    return auth.syncResponseCookie(NextResponse.json(tables));
   } catch (error) {
     console.error("Yönetici masa listesi yüklenirken hata oluştu:", error);
     return NextResponse.json({ error: "Masalar yüklenemedi." }, { status: 500 });
@@ -22,7 +30,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
+  const auth = await requireStaffSession(
+    request,
+    ["ADMIN"],
+    "Bu işlem için yönetici yetkisi gereklidir.",
+  );
+  if (!auth.ok) return auth.response;
+
   let body: unknown;
 
   try {
@@ -61,7 +76,7 @@ export async function POST(request: Request) {
         qrToken: randomBytes(32).toString("base64url"),
       },
     });
-    return NextResponse.json(table, { status: 201 });
+    return auth.syncResponseCookie(NextResponse.json(table, { status: 201 }));
   } catch (error) {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&

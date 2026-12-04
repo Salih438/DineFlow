@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { EmptyState } from "@/components/EmptyState";
 import { LoadingSkeleton } from "@/components/LoadingSkeleton";
+import { ApiHttpError, readApiJson, redirectToLogin } from "@/lib/client-http";
 
 type TableRecord = {
   id: string;
@@ -34,24 +35,40 @@ export default function AdminTablesPage() {
       fetch("/api/admin/tables", { cache: "no-store" }),
       fetch("/api/admin/zones", { cache: "no-store" }),
     ]);
-    if (!tableResponse.ok || !zoneResponse.ok) throw new Error("Masa veya bölge bilgileri yüklenemedi.");
-    setTables((await tableResponse.json()) as TableRecord[]);
-    setZones((await zoneResponse.json()) as ZoneRecord[]);
+    const [tablesData, zonesData] = await Promise.all([
+      readApiJson<TableRecord[]>(tableResponse, "Masa bilgileri yüklenemedi."),
+      readApiJson<ZoneRecord[]>(zoneResponse, "Bölge bilgileri yüklenemedi."),
+    ]);
+    setTables(tablesData);
+    setZones(zonesData);
   }, []);
 
   useEffect(() => {
     let active = true;
     let timer: number | undefined;
     async function poll() {
+      let shouldContinue = true;
       try {
         await loadTables();
         if (active) setSyncError("");
-      } catch {
-        if (active) setSyncError("Masa bağlantısı kesildi. Yeniden deneniyor...");
+      } catch (pollError) {
+        if (!active) return;
+        if (pollError instanceof ApiHttpError && pollError.status === 401) {
+          shouldContinue = false;
+          redirectToLogin();
+          return;
+        }
+        if (pollError instanceof ApiHttpError && pollError.status === 403) {
+          shouldContinue = false;
+          setSyncError("");
+          setError(pollError.message);
+          return;
+        }
+        setSyncError("Masa bağlantısı kesildi. Yeniden deneniyor...");
       } finally {
         if (active) {
           setLoading(false);
-          timer = window.setTimeout(poll, 4000);
+          if (shouldContinue) timer = window.setTimeout(poll, 4000);
         }
       }
     }
@@ -61,11 +78,6 @@ export default function AdminTablesPage() {
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [loadTables]);
-
-  async function getApiError(response: Response, fallback: string) {
-    const result = (await response.json()) as { error?: string };
-    return result.error ?? fallback;
-  }
 
   async function addTable(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -81,12 +93,15 @@ export default function AdminTablesPage() {
           zoneId: zoneId || null,
         }),
       });
-      if (!response.ok) throw new Error(await getApiError(response, "Masa eklenemedi."));
-      const table = (await response.json()) as TableRecord;
+      const table = await readApiJson<TableRecord>(response, "Masa eklenemedi.");
       setTableNumber("");
       await loadTables();
       setNotice(`Masa ${table.number} eklendi.`);
     } catch (addError) {
+      if (addError instanceof ApiHttpError && addError.status === 401) {
+        redirectToLogin();
+        return;
+      }
       setError(addError instanceof Error ? addError.message : "Masa eklenemedi.");
     } finally {
       setSaving(false);
@@ -100,8 +115,10 @@ export default function AdminTablesPage() {
     setNotice("");
     try {
       const response = await fetch(`/api/admin/tables/${table.id}`, { method: "DELETE" });
-      if (!response.ok) throw new Error(await getApiError(response, "Masa silinemedi."));
-      const result = (await response.json()) as { deleted: boolean; archived: boolean };
+      const result = await readApiJson<{ deleted: boolean; archived: boolean }>(
+        response,
+        "Masa silinemedi.",
+      );
       if (result.archived) {
         setTables((current) => current.map((item) =>
           item.id === table.id ? { ...item, isActive: false } : item,
@@ -112,6 +129,10 @@ export default function AdminTablesPage() {
         setNotice(`Masa ${table.number} silindi.`);
       }
     } catch (deleteError) {
+      if (deleteError instanceof ApiHttpError && deleteError.status === 401) {
+        redirectToLogin();
+        return;
+      }
       setError(deleteError instanceof Error ? deleteError.message : "Masa silinemedi.");
     } finally {
       setBusyTableId("");
@@ -128,12 +149,16 @@ export default function AdminTablesPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ isActive: true }),
       });
-      if (!response.ok) throw new Error(await getApiError(response, "Masa etkinleştirilemedi."));
+      await readApiJson<TableRecord>(response, "Masa etkinleştirilemedi.");
       setTables((current) => current.map((item) =>
         item.id === table.id ? { ...item, isActive: true } : item,
       ));
       setNotice(`Masa ${table.number} yeniden etkinleştirildi.`);
     } catch (restoreError) {
+      if (restoreError instanceof ApiHttpError && restoreError.status === 401) {
+        redirectToLogin();
+        return;
+      }
       setError(restoreError instanceof Error ? restoreError.message : "Masa etkinleştirilemedi.");
     } finally {
       setBusyTableId("");

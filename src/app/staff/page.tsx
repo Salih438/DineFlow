@@ -3,6 +3,8 @@
 import { BellRing, Check, ChefHat, Clock3, Loader2, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { LoadingSkeleton } from "@/components/LoadingSkeleton";
+import type { AuthRole } from "@/lib/auth";
+import { ApiHttpError, readApiJson, redirectToLogin } from "@/lib/client-http";
 import { playNotificationTone } from "@/lib/notification-tone";
 
 type ServiceRequest = {
@@ -45,7 +47,33 @@ const itemStatusLabels: Record<StaffOrder["items"][number]["status"], string> = 
   VOID: "İptal",
 };
 
+function canAdvanceItem(
+  role: AuthRole | null,
+  status: StaffOrder["items"][number]["status"],
+) {
+  if (role === "ADMIN") {
+    return status === "QUEUED" || status === "PREPARING" || status === "READY";
+  }
+  if (role === "KITCHEN") {
+    return status === "QUEUED" || status === "PREPARING";
+  }
+  if (role === "WAITER") {
+    return status === "READY";
+  }
+  return false;
+}
+
+function canResolveServiceRequest(
+  role: AuthRole | null,
+  type: ServiceRequest["type"],
+) {
+  if (role === "ADMIN" || role === "WAITER") return true;
+  if (role === "KITCHEN") return type === "CALL_WAITER";
+  return false;
+}
+
 export default function StaffPage() {
+  const [role, setRole] = useState<AuthRole | null>(null);
   const [orders, setOrders] = useState<StaffOrder[]>([]);
   const [serviceRequests, setServiceRequests] = useState<ServiceRequest[]>([]);
   const [activeStation, setActiveStation] = useState("Tümü");
@@ -66,19 +94,20 @@ export default function StaffPage() {
     let timer: number | undefined;
 
     async function pollOrders() {
+      let shouldContinue = true;
       try {
-        const [ordersResponse, requestsResponse] = await Promise.all([
+        const [ordersResponse, requestsResponse, meResponse] = await Promise.all([
           fetch("/api/orders", { cache: "no-store" }),
           fetch("/api/service-requests", { cache: "no-store" }),
+          fetch("/api/auth/me", { cache: "no-store" }),
         ]);
-        if (!ordersResponse.ok || !requestsResponse.ok) {
-          throw new Error("Sipariş veya masa talepleri alınamadı.");
-        }
-        const [data, requests] = (await Promise.all([
-          ordersResponse.json(),
-          requestsResponse.json(),
-        ])) as [StaffOrder[], ServiceRequest[]];
+        const [data, requests, me] = await Promise.all([
+          readApiJson<StaffOrder[]>(ordersResponse, "Sipariş akışı alınamadı."),
+          readApiJson<ServiceRequest[]>(requestsResponse, "Masa talepleri alınamadı."),
+          readApiJson<{ role: AuthRole | null }>(meResponse, "Oturum bilgisi alınamadı."),
+        ]);
         if (active) {
+          setRole(me.role);
           setOrders(data);
           const currentRequestIds = new Set(requests.map((request) => request.id));
           if (
@@ -92,12 +121,23 @@ export default function StaffPage() {
           setError("");
           setLastUpdated(new Date());
         }
-      } catch {
-        if (active) setError("Sipariş akışı alınamadı. Bağlantı kontrol ediliyor.");
+      } catch (pollError) {
+        if (!active) return;
+        if (pollError instanceof ApiHttpError && pollError.status === 401) {
+          shouldContinue = false;
+          redirectToLogin();
+          return;
+        }
+        if (pollError instanceof ApiHttpError && pollError.status === 403) {
+          shouldContinue = false;
+          setError(pollError.message);
+          return;
+        }
+        setError("Sipariş akışı alınamadı. Bağlantı kontrol ediliyor.");
       } finally {
         if (active) {
           setLoading(false);
-          timer = window.setTimeout(pollOrders, 4000);
+          if (shouldContinue) timer = window.setTimeout(pollOrders, 4000);
         }
       }
     }
@@ -123,15 +163,20 @@ export default function StaffPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ itemId: item.id, status }),
       });
-      if (!response.ok) {
-        const result = (await response.json()) as { error?: string };
-        throw new Error(result.error ?? "Sipariş durumu güncellenemedi.");
-      }
-      const updatedOrder = (await response.json()) as StaffOrder;
+      const updatedOrder = await readApiJson<StaffOrder>(
+        response,
+        "Sipariş durumu güncellenemedi.",
+      );
       setOrders((current) =>
-        current.map((item) => item.id === updatedOrder.id ? updatedOrder : item),
+        current.map((currentOrder) =>
+          currentOrder.id === updatedOrder.id ? updatedOrder : currentOrder,
+        ),
       );
     } catch (updateError) {
+      if (updateError instanceof ApiHttpError && updateError.status === 401) {
+        redirectToLogin();
+        return;
+      }
       setError(
         updateError instanceof Error
           ? updateError.message
@@ -151,14 +196,15 @@ export default function StaffPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "RESOLVED" }),
       });
-      if (!response.ok) {
-        const result = (await response.json()) as { error?: string };
-        throw new Error(result.error ?? "Masa talebi kapatılamadı.");
-      }
+      await readApiJson<unknown>(response, "Masa talebi kapatılamadı.");
       setServiceRequests((current) =>
         current.filter((request) => request.id !== requestId),
       );
     } catch (requestError) {
+      if (requestError instanceof ApiHttpError && requestError.status === 401) {
+        redirectToLogin();
+        return;
+      }
       setError(
         requestError instanceof Error
           ? requestError.message
@@ -251,15 +297,17 @@ export default function StaffPage() {
                     <strong>Masa {request.table.number} · {request.type === "CALL_WAITER" ? "Garson çağırıyor" : "Hesap istiyor"}</strong>
                     <small>{request.status === "ACKNOWLEDGED" ? "İlgileniliyor" : "Yeni talep"} · {new Date(request.createdAt).toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" })}</small>
                   </span>
-                  <button
-                    className="resolve-request-button"
-                    type="button"
-                    disabled={resolvingRequestId === request.id}
-                    onClick={() => void resolveServiceRequest(request.id)}
-                  >
-                    {resolvingRequestId === request.id ? <Loader2 className="spin" size={15} /> : <Check size={15} />}
-                    İlgilenildi
-                  </button>
+                  {canResolveServiceRequest(role, request.type) && (
+                    <button
+                      className="resolve-request-button"
+                      type="button"
+                      disabled={resolvingRequestId === request.id}
+                      onClick={() => void resolveServiceRequest(request.id)}
+                    >
+                      {resolvingRequestId === request.id ? <Loader2 className="spin" size={15} /> : <Check size={15} />}
+                      İlgilenildi
+                    </button>
+                  )}
                 </article>
               ))}
             </div>
@@ -314,7 +362,7 @@ export default function StaffPage() {
                         {item.note && <p className="customer-note">Not: {item.note}</p>}
                         <span className="order-status-pill">{itemStatusLabels[item.status]}</span>
                       </div>
-                      {item.status !== "SERVED" && item.status !== "VOID" && (
+                      {canAdvanceItem(role, item.status) && (
                         <button
                           className="staff-action-button"
                           onClick={() => void advanceOrderItem(order, item)}

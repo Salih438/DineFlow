@@ -1,26 +1,46 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  AUTH_COOKIE_NAME,
-  type AuthRole,
-  verifySessionToken,
+  clearAuthCookie,
+  createSessionToken,
+  setAuthCookie,
 } from "@/lib/auth";
+import { resolveStaffSession } from "@/lib/request-session";
 
 export const runtime = "nodejs";
 
 export async function GET(request: NextRequest) {
-  const token = request.cookies.get(AUTH_COOKIE_NAME)?.value;
-
   try {
-    const session = token
-      ? await verifySessionToken(token)
-      : null;
+    const resolved = await resolveStaffSession(request);
+
+    if (resolved.kind === "anonymous") {
+      return NextResponse.json({
+        authenticated: false,
+        userId: null,
+        fullName: null,
+        role: null,
+      });
+    }
+
+    if (resolved.kind === "invalid" || resolved.kind === "inactive") {
+      return clearAuthCookie(
+        NextResponse.json({
+          authenticated: false,
+          userId: null,
+          fullName: null,
+          role: null,
+        }),
+      );
+    }
+
     const response = NextResponse.json({
-      authenticated: session !== null,
-      userId: session?.userId ?? null,
-      fullName: session?.fullName ?? null,
-      role: (session?.role as AuthRole | undefined) ?? null,
+      authenticated: true,
+      userId: resolved.session.userId,
+      fullName: resolved.session.fullName,
+      role: resolved.session.role,
     });
-    if (token && !session) response.cookies.delete(AUTH_COOKIE_NAME);
+    if (resolved.needsCookieRefresh) {
+      setAuthCookie(response, await createSessionToken(resolved.session));
+    }
     return response;
   } catch (error) {
     console.error("Oturum bilgisi alınırken hata oluştu:", error);

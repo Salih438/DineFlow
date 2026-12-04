@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { requireStaffSession } from "@/lib/request-session";
 
 export const runtime = "nodejs";
 
@@ -8,7 +9,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireStaffSession(
+    request,
+    ["ADMIN"],
+    "Bu işlem için yönetici yetkisi gereklidir.",
+  );
+  if (!auth.ok) return auth.response;
+
   try {
     const categories = await prisma.category.findMany({
       orderBy: { sortOrder: "asc" },
@@ -17,7 +25,7 @@ export async function GET() {
       },
     });
 
-    return NextResponse.json(categories);
+    return auth.syncResponseCookie(NextResponse.json(categories));
   } catch (error) {
     console.error("Yönetici menüsü yüklenirken hata oluştu:", error);
     return NextResponse.json(
@@ -27,7 +35,14 @@ export async function GET() {
   }
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
+  const auth = await requireStaffSession(
+    request,
+    ["ADMIN"],
+    "Bu işlem için yönetici yetkisi gereklidir.",
+  );
+  if (!auth.ok) return auth.response;
+
   let body: unknown;
 
   try {
@@ -80,7 +95,7 @@ export async function POST(request: Request) {
       },
     });
 
-    return NextResponse.json(menuItem, { status: 201 });
+    return auth.syncResponseCookie(NextResponse.json(menuItem, { status: 201 }));
   } catch (error) {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&

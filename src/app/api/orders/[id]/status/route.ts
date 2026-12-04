@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/audit";
-import { getRequestSession } from "@/lib/request-session";
+import { requireStaffSession } from "@/lib/request-session";
 
 export const runtime = "nodejs";
 
@@ -22,10 +22,13 @@ const actionLabels = {
 } as const;
 
 export async function PATCH(request: NextRequest, { params }: RouteContext) {
-  const session = await getRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Oturum açmanız gerekiyor." }, { status: 401 });
-  }
+  const auth = await requireStaffSession(
+    request,
+    ["WAITER", "KITCHEN", "ADMIN"],
+    "Bu işlem için personel yetkisi gereklidir.",
+  );
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
 
   let body: unknown;
   try {
@@ -53,6 +56,28 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
   const { id: orderId } = await params;
   const itemId = body.itemId;
   const targetStatus = body.status;
+
+  if (
+    session.role === "KITCHEN" &&
+    targetStatus !== "PREPARING" &&
+    targetStatus !== "READY"
+  ) {
+    return auth.syncResponseCookie(
+      NextResponse.json(
+        { error: "Mutfak personeli yalnızca hazırlama ve hazır durumuna geçiş yapabilir." },
+        { status: 403 },
+      ),
+    );
+  }
+  if (session.role === "WAITER" && targetStatus !== "SERVED") {
+    return auth.syncResponseCookie(
+      NextResponse.json(
+        { error: "Garson yalnızca hazır ürünleri servis edildi olarak işaretleyebilir." },
+        { status: 403 },
+      ),
+    );
+  }
+
   try {
     const updatedOrder = await prisma.$transaction(async (transaction) => {
       const item = await transaction.orderItem.findFirst({
@@ -126,16 +151,18 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       });
     });
 
-    return NextResponse.json({
-      ...updatedOrder,
-      table: {
-        number:
-          updatedOrder?.check?.session.table.number ??
-          updatedOrder?.table?.number ??
-          0,
-      },
-      itemMessage: actionLabels[targetStatus],
-    });
+    return auth.syncResponseCookie(
+      NextResponse.json({
+        ...updatedOrder,
+        table: {
+          number:
+            updatedOrder?.check?.session.table.number ??
+            updatedOrder?.table?.number ??
+            0,
+        },
+        itemMessage: actionLabels[targetStatus],
+      }),
+    );
   } catch (error) {
     if (error instanceof Error && error.message === "ITEM_NOT_FOUND") {
       return NextResponse.json({ error: "Sipariş kalemi bulunamadı." }, { status: 404 });

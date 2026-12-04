@@ -1,15 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/audit";
-import { getRequestSession } from "@/lib/request-session";
+import { requireStaffSession } from "@/lib/request-session";
 
 export const runtime = "nodejs";
 
 export async function GET(request: NextRequest) {
-  const session = await getRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Oturum açmanız gerekiyor." }, { status: 401 });
-  }
+  const auth = await requireStaffSession(
+    request,
+    ["WAITER", "KITCHEN", "CASHIER", "ADMIN"],
+    "Bu işlem için personel yetkisi gereklidir.",
+  );
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
   const requestedTypes =
     session.role === "CASHIER"
       ? ["REQUEST_BILL" as const]
@@ -26,7 +29,7 @@ export async function GET(request: NextRequest) {
         session: { select: { id: true } },
       },
     });
-    return NextResponse.json(requests);
+    return auth.syncResponseCookie(NextResponse.json(requests));
   } catch (error) {
     console.error("Masa hizmet talepleri yüklenemedi:", error);
     return NextResponse.json(

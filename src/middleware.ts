@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   AUTH_COOKIE_NAME,
+  clearAuthCookie,
+  getHomePathForRole,
   type SessionIdentity,
   verifySessionToken,
 } from "@/lib/auth";
@@ -27,7 +29,7 @@ function isStaffServiceRequestApi(pathname: string, method: string) {
 
 function clearInvalidCookie(response: NextResponse, request: NextRequest) {
   if (request.cookies.has(AUTH_COOKIE_NAME)) {
-    response.cookies.delete(AUTH_COOKIE_NAME);
+    clearAuthCookie(response);
   }
   return response;
 }
@@ -91,7 +93,9 @@ export async function middleware(request: NextRequest) {
         { status: 403 },
       );
     }
-    return NextResponse.redirect(new URL("/staff?forbidden=1", request.url));
+    return NextResponse.redirect(
+      new URL(`${getHomePathForRole(session.role)}?forbidden=1`, request.url),
+    );
   }
 
   const canAccessCashier =
@@ -104,7 +108,9 @@ export async function middleware(request: NextRequest) {
         { status: 403 },
       );
     }
-    return NextResponse.redirect(new URL("/staff?forbidden=1", request.url));
+    return NextResponse.redirect(
+      new URL(`${getHomePathForRole(session.role)}?forbidden=1`, request.url),
+    );
   }
 
   const canAccessStaff =
@@ -118,7 +124,9 @@ export async function middleware(request: NextRequest) {
         { status: 403 },
       );
     }
-    return NextResponse.redirect(new URL("/login", request.url));
+    return NextResponse.redirect(
+      new URL(`${getHomePathForRole(session.role)}?forbidden=1`, request.url),
+    );
   }
 
   if (

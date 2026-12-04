@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { requireStaffSession } from "@/lib/request-session";
 
 export const runtime = "nodejs";
 
@@ -8,7 +9,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
+  const auth = await requireStaffSession(
+    request,
+    ["ADMIN"],
+    "Bu işlem için yönetici yetkisi gereklidir.",
+  );
+  if (!auth.ok) return auth.response;
+
   let body: unknown;
 
   try {
@@ -41,7 +49,7 @@ export async function POST(request: Request) {
       },
     });
 
-    return NextResponse.json(category, { status: 201 });
+    return auth.syncResponseCookie(NextResponse.json(category, { status: 201 }));
   } catch (error) {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&

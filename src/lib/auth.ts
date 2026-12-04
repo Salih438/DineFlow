@@ -1,3 +1,5 @@
+import type { NextResponse } from "next/server";
+
 export type AuthRole = "WAITER" | "KITCHEN" | "CASHIER" | "ADMIN";
 
 export type SessionIdentity = {
@@ -10,6 +12,32 @@ type SessionPayload = SessionIdentity & { expiresAt: number };
 
 export const AUTH_COOKIE_NAME = "restaurant_session";
 export const AUTH_SESSION_MAX_AGE_SECONDS = 8 * 60 * 60;
+
+export function getHomePathForRole(role: AuthRole) {
+  if (role === "ADMIN") return "/admin/menu";
+  if (role === "CASHIER") return "/cashier";
+  return "/staff";
+}
+
+export function getAuthCookieOptions(maxAge = AUTH_SESSION_MAX_AGE_SECONDS) {
+  return {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax" as const,
+    path: "/",
+    maxAge,
+  };
+}
+
+export function setAuthCookie(response: NextResponse, token: string) {
+  response.cookies.set(AUTH_COOKIE_NAME, token, getAuthCookieOptions());
+  return response;
+}
+
+export function clearAuthCookie(response: NextResponse) {
+  response.cookies.set(AUTH_COOKIE_NAME, "", getAuthCookieOptions(0));
+  return response;
+}
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

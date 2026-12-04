@@ -1,10 +1,6 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
-import {
-  AUTH_COOKIE_NAME,
-  AUTH_SESSION_MAX_AGE_SECONDS,
-  createSessionToken,
-} from "@/lib/auth";
+import { createSessionToken, setAuthCookie } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getPinLookupHash, verifyStaffPin } from "@/lib/staff-pin";
 
@@ -109,14 +105,7 @@ export async function POST(request: Request) {
       fullName: user.fullName,
       role: user.role,
     });
-    response.cookies.set(AUTH_COOKIE_NAME, token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: AUTH_SESSION_MAX_AGE_SECONDS,
-    });
-    return response;
+    return setAuthCookie(response, token);
   } catch (error) {
     console.error("Personel girişi doğrulanamadı:", error);
     return NextResponse.json(

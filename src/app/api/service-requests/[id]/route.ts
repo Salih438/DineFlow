@@ -1,17 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/audit";
-import { getRequestSession } from "@/lib/request-session";
+import { requireStaffSession } from "@/lib/request-session";
 
 export const runtime = "nodejs";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function PATCH(request: NextRequest, { params }: RouteContext) {
-  const session = await getRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Oturum açmanız gerekiyor." }, { status: 401 });
-  }
+  const auth = await requireStaffSession(
+    request,
+    ["WAITER", "KITCHEN", "CASHIER", "ADMIN"],
+    "Bu talep için rol yetkiniz yok.",
+  );
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
 
   let body: unknown;
   try {
@@ -77,7 +80,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       });
       return updated;
     });
-    return NextResponse.json(result);
+    return auth.syncResponseCookie(NextResponse.json(result));
   } catch (error) {
     if (error instanceof Error && error.message === "REQUEST_NOT_FOUND") {
       return NextResponse.json({ error: "Talep bulunamadı." }, { status: 404 });

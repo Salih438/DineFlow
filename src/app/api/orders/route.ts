@@ -1,7 +1,8 @@
 import { Prisma } from "@prisma/client";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/audit";
+import { requireStaffSession } from "@/lib/request-session";
 
 export const runtime = "nodejs";
 
@@ -54,7 +55,14 @@ function parseOrderItem(value: unknown): OrderItemInput | null {
   };
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireStaffSession(
+    request,
+    ["WAITER", "KITCHEN", "ADMIN"],
+    "Bu işlem için personel yetkisi gereklidir.",
+  );
+  if (!auth.ok) return auth.response;
+
   try {
     const orders = await prisma.order.findMany({
       where: {
@@ -88,20 +96,22 @@ export async function GET() {
       },
     });
 
-    return NextResponse.json(
-      orders.map((order) => ({
-        ...order,
-        status:
-          order.status === "PREPARING" ? "IN_PROGRESS" :
-            order.status === "SERVED" ? "COMPLETED" :
-              order.status,
-        table: {
-          number:
-            order.check?.session.table.number ??
-            order.table?.number ??
-            0,
-        },
-      })),
+    return auth.syncResponseCookie(
+      NextResponse.json(
+        orders.map((order) => ({
+          ...order,
+          status:
+            order.status === "PREPARING" ? "IN_PROGRESS" :
+              order.status === "SERVED" ? "COMPLETED" :
+                order.status,
+          table: {
+            number:
+              order.check?.session.table.number ??
+              order.table?.number ??
+              0,
+          },
+        })),
+      ),
     );
   } catch (error) {
     console.error("Aktif mutfak siparişleri yüklenirken hata oluştu:", error);

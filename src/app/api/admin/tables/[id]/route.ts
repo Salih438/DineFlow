@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { requireStaffSession } from "@/lib/request-session";
 
 export const runtime = "nodejs";
 
@@ -8,7 +9,14 @@ type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
-export async function DELETE(_request: Request, { params }: RouteContext) {
+export async function DELETE(request: NextRequest, { params }: RouteContext) {
+  const auth = await requireStaffSession(
+    request,
+    ["ADMIN"],
+    "Bu işlem için yönetici yetkisi gereklidir.",
+  );
+  if (!auth.ok) return auth.response;
+
   const { id } = await params;
 
   try {
@@ -81,7 +89,13 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
       return { archived: false };
     });
 
-    return NextResponse.json({ deleted: !result.archived, archived: result.archived, id });
+    return auth.syncResponseCookie(
+      NextResponse.json({
+        deleted: !result.archived,
+        archived: result.archived,
+        id,
+      }),
+    );
   } catch (error) {
     if (error instanceof Error && error.message === "TABLE_NOT_FOUND") {
       return NextResponse.json({ error: "Masa bulunamadı." }, { status: 404 });
@@ -107,7 +121,14 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
   }
 }
 
-export async function PATCH(request: Request, { params }: RouteContext) {
+export async function PATCH(request: NextRequest, { params }: RouteContext) {
+  const auth = await requireStaffSession(
+    request,
+    ["ADMIN"],
+    "Bu işlem için yönetici yetkisi gereklidir.",
+  );
+  if (!auth.ok) return auth.response;
+
   const { id } = await params;
   let body: unknown;
 
@@ -158,7 +179,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
         data: { isActive: true },
       });
     });
-    return NextResponse.json(table);
+    return auth.syncResponseCookie(NextResponse.json(table));
   } catch (error) {
     if (error instanceof Error && error.message === "TABLE_NOT_FOUND") {
       return NextResponse.json({ error: "Masa bulunamadı." }, { status: 404 });

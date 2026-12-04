@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { requireStaffSession } from "@/lib/request-session";
 
 export const runtime = "nodejs";
 
@@ -22,7 +23,14 @@ function isPrice(value: unknown): value is number {
   );
 }
 
-export async function PATCH(request: Request, { params }: RouteContext) {
+export async function PATCH(request: NextRequest, { params }: RouteContext) {
+  const auth = await requireStaffSession(
+    request,
+    ["ADMIN"],
+    "Bu işlem için yönetici yetkisi gereklidir.",
+  );
+  if (!auth.ok) return auth.response;
+
   let body: unknown;
 
   try {
@@ -73,7 +81,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       where: { id },
       data,
     });
-    return NextResponse.json(menuItem);
+    return auth.syncResponseCookie(NextResponse.json(menuItem));
   } catch (error) {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -90,12 +98,19 @@ export async function PATCH(request: Request, { params }: RouteContext) {
   }
 }
 
-export async function DELETE(_request: Request, { params }: RouteContext) {
+export async function DELETE(request: NextRequest, { params }: RouteContext) {
+  const auth = await requireStaffSession(
+    request,
+    ["ADMIN"],
+    "Bu işlem için yönetici yetkisi gereklidir.",
+  );
+  if (!auth.ok) return auth.response;
+
   const { id } = await params;
 
   try {
     const menuItem = await prisma.menuItem.delete({ where: { id } });
-    return NextResponse.json({ deleted: true, menuItem });
+    return auth.syncResponseCookie(NextResponse.json({ deleted: true, menuItem }));
   } catch (error) {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -113,12 +128,14 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
           where: { id },
           data: { isAvailable: false },
         });
-        return NextResponse.json({
-          deleted: false,
-          archived: true,
-          menuItem,
-          message: "Ürün geçmiş siparişlerde bulunduğu için silinmedi ve satıştan kaldırıldı.",
-        });
+        return auth.syncResponseCookie(
+          NextResponse.json({
+            deleted: false,
+            archived: true,
+            menuItem,
+            message: "Ürün geçmiş siparişlerde bulunduğu için silinmedi ve satıştan kaldırıldı.",
+          }),
+        );
       } catch (archiveError) {
         if (
           archiveError instanceof Prisma.PrismaClientKnownRequestError &&

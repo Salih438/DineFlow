@@ -5,6 +5,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useState } from "react";
 import { EmptyState } from "@/components/EmptyState";
 import { LoadingSkeleton } from "@/components/LoadingSkeleton";
+import { ApiHttpError, readApiJson, redirectToLogin } from "@/lib/client-http";
 
 type RestaurantTable = {
   id: string;
@@ -26,20 +27,34 @@ export default function QrAdminPage() {
     setOrigin(window.location.origin);
 
     async function pollTables() {
+      let shouldContinue = true;
       try {
         const response = await fetch("/api/admin/tables", { cache: "no-store" });
-        if (!response.ok) throw new Error("Masa listesi alınamadı.");
-        const data = (await response.json()) as RestaurantTable[];
+        const data = await readApiJson<RestaurantTable[]>(
+          response,
+          "Masa listesi alınamadı.",
+        );
         if (active) {
           setTables(data);
           setError("");
         }
-      } catch {
-        if (active) setError("Masa bağlantısı kesildi. Yeniden deneniyor...");
+      } catch (pollError) {
+        if (!active) return;
+        if (pollError instanceof ApiHttpError && pollError.status === 401) {
+          shouldContinue = false;
+          redirectToLogin();
+          return;
+        }
+        if (pollError instanceof ApiHttpError && pollError.status === 403) {
+          shouldContinue = false;
+          setError(pollError.message);
+          return;
+        }
+        setError("Masa bağlantısı kesildi. Yeniden deneniyor...");
       } finally {
         if (active) {
           setLoading(false);
-          timer = window.setTimeout(pollTables, 4000);
+          if (shouldContinue) timer = window.setTimeout(pollTables, 4000);
         }
       }
     }

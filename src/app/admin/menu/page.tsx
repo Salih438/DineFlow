@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { EmptyState } from "@/components/EmptyState";
 import { LoadingSkeleton } from "@/components/LoadingSkeleton";
+import { ApiHttpError, readApiJson, redirectToLogin } from "@/lib/client-http";
 import { formatTryMinorUnits, toMinorUnits } from "@/lib/money";
 
 type AdminMenuItem = {
@@ -66,14 +67,10 @@ export default function AdminMenuPage() {
       fetch("/api/admin/menu", { cache: "no-store" }),
       fetch("/api/admin/stats", { cache: "no-store" }),
     ]);
-    if (!menuResponse.ok || !statsResponse.ok) {
-      throw new Error("Menü veya günlük rapor verileri alınamadı.");
-    }
-
-    const [menuData, statsData] = (await Promise.all([
-      menuResponse.json(),
-      statsResponse.json(),
-    ])) as [AdminCategory[], AdminStats];
+    const [menuData, statsData] = await Promise.all([
+      readApiJson<AdminCategory[]>(menuResponse, "Menü yönetimi verileri alınamadı."),
+      readApiJson<AdminStats>(statsResponse, "Günlük rapor verileri alınamadı."),
+    ]);
 
     setCategories(menuData);
     setStats(statsData);
@@ -103,6 +100,7 @@ export default function AdminMenuPage() {
     let firstLoad = true;
 
     async function poll() {
+      let shouldContinue = true;
       try {
         await refreshData(!firstLoad);
         firstLoad = false;
@@ -110,15 +108,26 @@ export default function AdminMenuPage() {
           setConnected(true);
           setSyncError("");
         }
-      } catch {
-        if (active) {
-          setConnected(false);
-          setSyncError("Canlı menü bağlantısı kesildi. Yeniden bağlanılıyor...");
+      } catch (pollError) {
+        if (!active) return;
+        if (pollError instanceof ApiHttpError && pollError.status === 401) {
+          shouldContinue = false;
+          redirectToLogin();
+          return;
         }
+        if (pollError instanceof ApiHttpError && pollError.status === 403) {
+          shouldContinue = false;
+          setConnected(false);
+          setSyncError("");
+          setError(pollError.message);
+          return;
+        }
+        setConnected(false);
+        setSyncError("Canlı menü bağlantısı kesildi. Yeniden bağlanılıyor...");
       } finally {
         if (active) {
           setLoading(false);
-          timer = window.setTimeout(poll, 4000);
+          if (shouldContinue) timer = window.setTimeout(poll, 4000);
         }
       }
     }
@@ -128,11 +137,6 @@ export default function AdminMenuPage() {
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [refreshData]);
-
-  async function readError(response: Response, fallback: string) {
-    const result = (await response.json()) as { error?: string };
-    return result.error ?? fallback;
-  }
 
   async function addCategory(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -148,14 +152,20 @@ export default function AdminMenuPage() {
           sortOrder: Number(categorySortOrder),
         }),
       });
-      if (!response.ok) throw new Error(await readError(response, "Kategori eklenemedi."));
-      const category = (await response.json()) as AdminCategory;
+      const category = await readApiJson<AdminCategory>(
+        response,
+        "Kategori eklenemedi.",
+      );
       setCategoryName("");
       setCategorySortOrder(String(category.sortOrder + 1));
       setProductCategoryId(category.id);
       await refreshData();
       setNotice(`"${category.name}" kategorisi eklendi.`);
     } catch (saveError) {
+      if (saveError instanceof ApiHttpError && saveError.status === 401) {
+        redirectToLogin();
+        return;
+      }
       setError(saveError instanceof Error ? saveError.message : "Kategori eklenemedi.");
     } finally {
       setSavingCategory(false);
@@ -180,7 +190,7 @@ export default function AdminMenuPage() {
           isAvailable: true,
         }),
       });
-      if (!response.ok) throw new Error(await readError(response, "Ürün eklenemedi."));
+      await readApiJson<AdminMenuItem>(response, "Ürün eklenemedi.");
       setProductName("");
       setProductDescription("");
       setProductPrice("");
@@ -188,6 +198,10 @@ export default function AdminMenuPage() {
       await refreshData();
       setNotice("Yeni ürün menüye eklendi.");
     } catch (saveError) {
+      if (saveError instanceof ApiHttpError && saveError.status === 401) {
+        redirectToLogin();
+        return;
+      }
       setError(saveError instanceof Error ? saveError.message : "Ürün eklenemedi.");
     } finally {
       setSavingProduct(false);
@@ -204,8 +218,10 @@ export default function AdminMenuPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(update),
       });
-      if (!response.ok) throw new Error(await readError(response, "Ürün güncellenemedi."));
-      const updatedItem = (await response.json()) as AdminMenuItem;
+      const updatedItem = await readApiJson<AdminMenuItem>(
+        response,
+        "Ürün güncellenemedi.",
+      );
       setCategories((current) =>
         current.map((category) => ({
           ...category,
@@ -225,6 +241,10 @@ export default function AdminMenuPage() {
           : `${updatedItem.name} ${updatedItem.isAvailable ? "satışa açıldı" : "tükendi olarak işaretlendi"}.`,
       );
     } catch (updateError) {
+      if (updateError instanceof ApiHttpError && updateError.status === 401) {
+        redirectToLogin();
+        return;
+      }
       setError(updateError instanceof Error ? updateError.message : "Ürün güncellenemedi.");
     } finally {
       setBusyItemId("");
@@ -238,12 +258,11 @@ export default function AdminMenuPage() {
     setNotice("");
     try {
       const response = await fetch(`/api/admin/menu/${item.id}`, { method: "DELETE" });
-      if (!response.ok) throw new Error(await readError(response, "Ürün kaldırılamadı."));
-      const result = (await response.json()) as {
+      const result = await readApiJson<{
         deleted: boolean;
         message?: string;
         menuItem?: AdminMenuItem;
-      };
+      }>(response, "Ürün kaldırılamadı.");
       if (result.deleted) {
         dirtyPriceIds.current.delete(item.id);
         setCategories((current) =>
@@ -265,6 +284,10 @@ export default function AdminMenuPage() {
         setNotice(result.message ?? `${item.name} satıştan kaldırıldı.`);
       }
     } catch (removeError) {
+      if (removeError instanceof ApiHttpError && removeError.status === 401) {
+        redirectToLogin();
+        return;
+      }
       setError(removeError instanceof Error ? removeError.message : "Ürün kaldırılamadı.");
     } finally {
       setBusyItemId("");

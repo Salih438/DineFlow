@@ -1,10 +1,18 @@
 import { Prisma } from "@prisma/client";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { requireStaffSession } from "@/lib/request-session";
 
 export const runtime = "nodejs";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireStaffSession(
+    request,
+    ["CASHIER", "ADMIN"],
+    "Bu işlem için kasa yetkisi gereklidir.",
+  );
+  if (!auth.ok) return auth.response;
+
   try {
     const tables = await prisma.table.findMany({
       where: {
@@ -44,26 +52,28 @@ export async function GET() {
       },
     });
 
-    return NextResponse.json(
-      tables.flatMap((table) =>
-        table.sessions.flatMap((session) =>
-          session.checks.map((check) => {
-            const paidAmount = check.payments.reduce(
-              (sum, payment) => sum.add(payment.amount),
-              new Prisma.Decimal(0),
-            );
-            return {
-              id: table.id,
-              number: table.number,
-              status: table.status,
-              sessionId: session.id,
-              checkId: check.id,
-              checkNumber: check.checkNumber,
-              totalAmount: check.totalAmount,
-              amountDue: check.totalAmount.sub(paidAmount).toFixed(2),
-              orders: check.orders,
-            };
-          }),
+    return auth.syncResponseCookie(
+      NextResponse.json(
+        tables.flatMap((table) =>
+          table.sessions.flatMap((session) =>
+            session.checks.map((check) => {
+              const paidAmount = check.payments.reduce(
+                (sum, payment) => sum.add(payment.amount),
+                new Prisma.Decimal(0),
+              );
+              return {
+                id: table.id,
+                number: table.number,
+                status: table.status,
+                sessionId: session.id,
+                checkId: check.id,
+                checkNumber: check.checkNumber,
+                totalAmount: check.totalAmount,
+                amountDue: check.totalAmount.sub(paidAmount).toFixed(2),
+                orders: check.orders,
+              };
+            }),
+          ),
         ),
       ),
     );

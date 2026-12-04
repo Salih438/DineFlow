@@ -1,9 +1,10 @@
 "use client";
 
-import { BellRing, Check, CreditCard, Loader2, Receipt, Wallet } from "lucide-react";
+import { BellRing, Check, CreditCard, Loader2, Receipt, Wallet, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState } from "@/components/EmptyState";
 import { LoadingSkeleton } from "@/components/LoadingSkeleton";
+import { ApiHttpError, readApiJson, redirectToLogin } from "@/lib/client-http";
 import { formatTryMinorUnits, toMinorUnits } from "@/lib/money";
 import { playNotificationTone } from "@/lib/notification-tone";
 
@@ -69,20 +70,22 @@ export default function CashierPage() {
   const [message, setMessage] = useState("");
   const [connected, setConnected] = useState(false);
   const [resolvingRequestId, setResolvingRequestId] = useState("");
+  const [forbidden, setForbidden] = useState(false);
   const previousRequestIds = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    setForbidden(new URLSearchParams(window.location.search).get("forbidden") === "1");
+  }, []);
 
   const loadTables = useCallback(async () => {
     const [tablesResponse, requestsResponse] = await Promise.all([
       fetch("/api/cashier", { cache: "no-store" }),
       fetch("/api/service-requests", { cache: "no-store" }),
     ]);
-    if (!tablesResponse.ok || !requestsResponse.ok) {
-      throw new Error("Kasa bilgileri veya hesap çağrıları alınamadı.");
-    }
-    const [data, requests] = (await Promise.all([
-      tablesResponse.json(),
-      requestsResponse.json(),
-    ])) as [CashierTable[], CashierServiceRequest[]];
+    const [data, requests] = await Promise.all([
+      readApiJson<CashierTable[]>(tablesResponse, "Kasa bilgileri alınamadı."),
+      readApiJson<CashierServiceRequest[]>(requestsResponse, "Hesap çağrıları alınamadı."),
+    ]);
     setTables(data);
     const currentRequestIds = new Set(requests.map((request) => request.id));
     if (
@@ -125,15 +128,16 @@ export default function CashierPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "RESOLVED" }),
       });
-      if (!response.ok) {
-        const result = (await response.json()) as { error?: string };
-        throw new Error(result.error ?? "Hesap çağrısı kapatılamadı.");
-      }
+      await readApiJson<unknown>(response, "Hesap çağrısı kapatılamadı.");
       setServiceRequests((current) =>
         current.filter((request) => request.id !== requestId),
       );
       await loadTables();
     } catch (requestError) {
+      if (requestError instanceof ApiHttpError && requestError.status === 401) {
+        redirectToLogin();
+        return;
+      }
       setError(
         requestError instanceof Error
           ? requestError.message
@@ -149,17 +153,29 @@ export default function CashierPage() {
     let timer: number | undefined;
 
     async function poll() {
+      let shouldContinue = true;
       try {
         await loadTables();
-      } catch {
-        if (active) {
-          setConnected(false);
-          setSyncError("Kasa bağlantısı kesildi. Yeniden bağlanılıyor...");
+      } catch (pollError) {
+        if (!active) return;
+        if (pollError instanceof ApiHttpError && pollError.status === 401) {
+          shouldContinue = false;
+          redirectToLogin();
+          return;
         }
+        if (pollError instanceof ApiHttpError && pollError.status === 403) {
+          shouldContinue = false;
+          setConnected(false);
+          setSyncError("");
+          setError(pollError.message);
+          return;
+        }
+        setConnected(false);
+        setSyncError("Kasa bağlantısı kesildi. Yeniden bağlanılıyor...");
       } finally {
         if (active) {
           setLoading(false);
-          timer = window.setTimeout(poll, 4000);
+          if (shouldContinue) timer = window.setTimeout(poll, 4000);
         }
       }
     }
@@ -223,12 +239,10 @@ export default function CashierPage() {
             : {}),
         }),
       });
-      const result = (await response.json()) as {
-        error?: string;
+      const result = await readApiJson<{
         closed?: boolean;
         paidAmount?: string;
-      };
-      if (!response.ok) throw new Error(result.error ?? "Ödeme tamamlanamadı.");
+      }>(response, "Ödeme tamamlanamadı.");
       setMessage(
         result.closed
           ? `Masa ${selectedTable.number} adisyonu kapatıldı.`
@@ -237,6 +251,10 @@ export default function CashierPage() {
       setSelectedQuantities({});
       await loadTables();
     } catch (paymentError) {
+      if (paymentError instanceof ApiHttpError && paymentError.status === 401) {
+        redirectToLogin();
+        return;
+      }
       setError(
         paymentError instanceof Error
           ? paymentError.message
@@ -313,6 +331,23 @@ export default function CashierPage() {
         </aside>
 
         <section className="cashier-main">
+          {forbidden && (
+            <div className="permission-banner" role="alert">
+              <span>Bu sayfaya erişim yetkiniz bulunmuyor.</span>
+              <button
+                type="button"
+                aria-label="Uyarıyı kapat"
+                onClick={() => {
+                  setForbidden(false);
+                  const url = new URL(window.location.href);
+                  url.searchParams.delete("forbidden");
+                  window.history.replaceState(null, "", url.toString());
+                }}
+              >
+                <X size={17} />
+              </button>
+            </div>
+          )}
           {error && <div className="ops-alert" role="alert">{error}</div>}
           {message && <div className="ops-success" role="status"><Check size={16} /> {message}</div>}
           {!loading && selectedTable ? (

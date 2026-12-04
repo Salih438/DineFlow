@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { PaymentMethod, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/audit";
-import { getRequestSession } from "@/lib/request-session";
+import { requireStaffSession } from "@/lib/request-session";
 
 export const runtime = "nodejs";
 
@@ -64,10 +64,13 @@ function parsePaymentInput(value: unknown): PaymentInput | null {
 }
 
 export async function POST(request: NextRequest) {
-  const session = await getRequestSession(request);
-  if (!session) {
-    return NextResponse.json({ error: "Oturum açmanız gerekiyor." }, { status: 401 });
-  }
+  const auth = await requireStaffSession(
+    request,
+    ["CASHIER", "ADMIN"],
+    "Kasa yetkisi bulunmuyor.",
+  );
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
 
   let body: unknown;
   try {
@@ -300,7 +303,7 @@ export async function POST(request: NextRequest) {
       };
     });
 
-    return NextResponse.json(result);
+    return auth.syncResponseCookie(NextResponse.json(result));
   } catch (error) {
     if (error instanceof Error && error.message === "CHECK_NOT_FOUND") {
       return NextResponse.json({ error: "Adisyon bulunamadı." }, { status: 404 });
