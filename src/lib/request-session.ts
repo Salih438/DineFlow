@@ -14,7 +14,12 @@ export type ResolvedStaffSession =
   | { kind: "anonymous" }
   | { kind: "invalid" }
   | { kind: "inactive" }
-  | { kind: "authenticated"; session: SessionIdentity; needsCookieRefresh: boolean };
+  | {
+      kind: "authenticated";
+      session: SessionIdentity;
+      expiresAt: number;
+      needsCookieRefresh: boolean;
+    };
 
 export type StaffAuthResult =
   | {
@@ -23,6 +28,20 @@ export type StaffAuthResult =
       syncResponseCookie: (response: NextResponse) => Promise<NextResponse>;
     }
   | { ok: false; response: NextResponse };
+
+export async function refreshAuthCookieWithExpiry(
+  response: NextResponse,
+  session: SessionIdentity,
+  expiresAt: number,
+) {
+  const remainingMs = expiresAt - Date.now();
+  if (remainingMs <= 0) {
+    return clearAuthCookie(response);
+  }
+  const remainingSeconds = Math.max(1, Math.floor(remainingMs / 1000));
+  const refreshedToken = await createSessionToken(session, expiresAt);
+  return setAuthCookie(response, refreshedToken, remainingSeconds);
+}
 
 /**
  * Verifies the session cookie and reads the staff user's current active state
@@ -51,7 +70,12 @@ export async function resolveStaffSession(
   const needsCookieRefresh =
     user.role !== verified.role || user.fullName !== verified.fullName;
 
-  return { kind: "authenticated", session, needsCookieRefresh };
+  return {
+    kind: "authenticated",
+    session,
+    expiresAt: verified.expiresAt,
+    needsCookieRefresh,
+  };
 }
 
 /**
@@ -102,8 +126,11 @@ export async function requireStaffSession(
 
   const syncResponseCookie = async (response: NextResponse) => {
     if (!resolved.needsCookieRefresh) return response;
-    const refreshedToken = await createSessionToken(resolved.session);
-    return setAuthCookie(response, refreshedToken);
+    return refreshAuthCookieWithExpiry(
+      response,
+      resolved.session,
+      resolved.expiresAt,
+    );
   };
 
   if (allowedRoles && !allowedRoles.includes(resolved.session.role)) {

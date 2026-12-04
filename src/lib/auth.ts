@@ -8,7 +8,7 @@ export type SessionIdentity = {
   role: AuthRole;
 };
 
-type SessionPayload = SessionIdentity & { expiresAt: number };
+export type SessionPayload = SessionIdentity & { expiresAt: number };
 
 export const AUTH_COOKIE_NAME = "restaurant_session";
 export const AUTH_SESSION_MAX_AGE_SECONDS = 8 * 60 * 60;
@@ -29,8 +29,12 @@ export function getAuthCookieOptions(maxAge = AUTH_SESSION_MAX_AGE_SECONDS) {
   };
 }
 
-export function setAuthCookie(response: NextResponse, token: string) {
-  response.cookies.set(AUTH_COOKIE_NAME, token, getAuthCookieOptions());
+export function setAuthCookie(
+  response: NextResponse,
+  token: string,
+  maxAge = AUTH_SESSION_MAX_AGE_SECONDS,
+) {
+  response.cookies.set(AUTH_COOKIE_NAME, token, getAuthCookieOptions(maxAge));
   return response;
 }
 
@@ -73,10 +77,13 @@ async function getSigningKey() {
   );
 }
 
-export async function createSessionToken(identity: SessionIdentity) {
+export async function createSessionToken(
+  identity: SessionIdentity,
+  expiresAt = Date.now() + AUTH_SESSION_MAX_AGE_SECONDS * 1000,
+) {
   const payload: SessionPayload = {
     ...identity,
-    expiresAt: Date.now() + AUTH_SESSION_MAX_AGE_SECONDS * 1000,
+    expiresAt,
   };
   const encodedPayload = encodeBase64Url(
     encoder.encode(JSON.stringify(payload)),
@@ -93,7 +100,7 @@ export async function createSessionToken(identity: SessionIdentity) {
 
 export async function verifySessionToken(
   token: string,
-): Promise<SessionIdentity | null> {
+): Promise<SessionPayload | null> {
   const [encodedPayload, encodedSignature, ...extra] = token.split(".");
   if (!encodedPayload || !encodedSignature || extra.length > 0) return null;
 
@@ -138,5 +145,6 @@ export async function verifySessionToken(
     userId: payload.userId,
     fullName: payload.fullName,
     role: payload.role,
+    expiresAt: payload.expiresAt,
   };
 }

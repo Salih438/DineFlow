@@ -166,7 +166,11 @@ export async function POST(request: Request) {
 
       const menuItemIds = [...new Set(orderItems.map((item) => item.menuItemId))];
       const menuItems = await transaction.menuItem.findMany({
-        where: { id: { in: menuItemIds }, isAvailable: true },
+        where: {
+          id: { in: menuItemIds },
+          isAvailable: true,
+          category: { isActive: true },
+        },
         include: {
           modifierGroups: {
             include: {

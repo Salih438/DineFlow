@@ -1,74 +1,58 @@
 "use client";
 
 import {
-  Check,
   CheckCircle2,
-  ChefHat,
   ChevronRight,
-  Loader2,
   MapPin,
-  Minus,
-  Plus,
   ShoppingBag,
-  SlidersHorizontal,
   Utensils,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState } from "@/components/EmptyState";
 import { LoadingSkeleton } from "@/components/LoadingSkeleton";
-import { formatTryMinorUnits, toMinorUnits } from "@/lib/money";
+import { CartDrawer } from "@/components/menu/CartDrawer";
+import { MenuHeader } from "@/components/menu/MenuHeader";
+import { ModifierDrawer } from "@/components/menu/ModifierDrawer";
+import { OrderConfirmationModal } from "@/components/menu/OrderConfirmationModal";
+import { ProductCard } from "@/components/menu/ProductCard";
+import {
+  buildCartLineKey,
+  type CartLine,
+  type Category,
+  clearStoredCart,
+  type ConfirmedOrder,
+  getCartQuantityForProduct,
+  getMaxQuantityForLine,
+  getRemainingStockForProduct,
+  lineUnitPrice,
+  loadStoredCart,
+  MAX_ORDER_LINE_QUANTITY,
+  type MenuItem,
+  type ModifierOption,
+  type OrderSubmitPayload,
+  reconcileCartWithCategories,
+  saveStoredCart,
+  type TableStatus,
+} from "@/components/menu/types";
+import { formatTryMinorUnits } from "@/lib/money";
 
-type ModifierOption = {
-  id: string;
-  name: string;
-  priceDelta: string | number;
-};
-
-type ModifierGroup = {
-  id: string;
-  name: string;
-  isRequired: boolean;
-  minSelect: number;
-  maxSelect: number;
-  options: ModifierOption[];
-};
-
-type MenuItem = {
-  id: string;
-  name: string;
-  description: string | null;
-  price: string | number;
-  imageUrl: string | null;
-  dailyStock: number | null;
-  modifierGroups: {
-    sortOrder: number;
-    modifierGroup: ModifierGroup;
-  }[];
-};
-
-type Category = {
-  id: string;
-  name: string;
-  sortOrder: number;
-  menuItems: MenuItem[];
-};
-
-type CartLine = {
-  key: string;
-  menuItem: MenuItem;
-  quantity: number;
-  note: string;
-  modifiers: ModifierOption[];
-};
-
-type TableStatus = "AVAILABLE" | "OCCUPIED" | "BILL_REQUESTED";
-
-function lineUnitPrice(line: CartLine) {
-  return (
-    toMinorUnits(line.menuItem.price) +
-    line.modifiers.reduce((sum, option) => sum + toMinorUnits(option.priceDelta), 0)
-  );
+function buildOrderPayload(
+  token: string,
+  cart: CartLine[],
+  tableCode?: string,
+): OrderSubmitPayload {
+  return {
+    token,
+    ...(tableCode ? { tableCode } : {}),
+    items: cart.map((line) => ({
+      menuItemId: line.menuItem.id,
+      quantity: line.quantity,
+      note: line.note.trim() || null,
+      modifierOptionIds: line.modifiers.map((option) => option.id),
+      expectedUnitPrice: String(line.menuItem.price),
+    })),
+  };
 }
 
 export default function MenuPage() {
@@ -77,26 +61,33 @@ export default function MenuPage() {
   const [tableStatus, setTableStatus] = useState<TableStatus | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [cart, setCart] = useState<CartLine[]>([]);
-  const [notes, setNotes] = useState<Record<string, string>>({});
-  const [selectedOptions, setSelectedOptions] = useState<Record<string, string[]>>({});
+  const [cartPulse, setCartPulse] = useState(0);
+  const [isCartPulsing, setIsCartPulsing] = useState(false);
   const [configuringItem, setConfiguringItem] = useState<MenuItem | null>(null);
-  const [draftOptions, setDraftOptions] = useState<Record<string, string[]>>({});
-  const [draftNote, setDraftNote] = useState("");
-  const [modifierError, setModifierError] = useState("");
-  const [activeCategory, setActiveCategory] = useState("all");
+  const [activeCategory, setActiveCategory] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [confirmedOrder, setConfirmedOrder] = useState<ConfirmedOrder | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [requestingService, setRequestingService] = useState(false);
   const [error, setError] = useState("");
   const [menuSyncError, setMenuSyncError] = useState("");
-  const [toast, setToast] = useState("");
+  const [serviceNotice, setServiceNotice] = useState("");
+
+  const hasLoadedRef = useRef(false);
+  const cartHydratedRef = useRef(false);
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
 
   useEffect(() => {
     let active = true;
     let timer: number | undefined;
     const token = new URLSearchParams(window.location.search).get("token") ?? "";
     setQrToken(token);
+    if (token) {
+      setCart(loadStoredCart(token));
+    }
+    cartHydratedRef.current = true;
 
     async function syncMenu() {
       try {
@@ -113,20 +104,25 @@ export default function MenuPage() {
           throw new Error(result.error ?? "Masa QR kodu doğrulanamadı.");
         }
         if (active) {
-          setCategories(result.categories);
+          hasLoadedRef.current = true;
+          const freshCategories = result.categories;
+          setCategories(freshCategories);
           setTableNumber(result.table.number);
           setTableStatus(result.table.status);
           setError("");
           setMenuSyncError("");
+          setCart((current) =>
+            reconcileCartWithCategories(current, freshCategories).nextCart,
+          );
         }
       } catch (loadError) {
-        if (active) {
-          const message =
-            loadError instanceof Error
-              ? loadError.message
-              : "Menü yüklenemedi.";
-          if (loading) setError(message);
-          else setMenuSyncError(message);
+        if (!active) return;
+        const message =
+          loadError instanceof Error ? loadError.message : "Menü yüklenemedi.";
+        if (!hasLoadedRef.current) {
+          setError(message);
+        } else {
+          setMenuSyncError(message);
         }
       } finally {
         if (active) {
@@ -150,146 +146,217 @@ export default function MenuPage() {
   }, []);
 
   useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(""), 3800);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
+    if (!cartHydratedRef.current || !qrToken) return;
+    saveStoredCart(qrToken, cart);
+  }, [cart, qrToken]);
 
-  const visibleCategories = useMemo(
-    () =>
-      activeCategory === "all"
-        ? categories
-        : categories.filter((category) => category.id === activeCategory),
-    [activeCategory, categories],
+  useEffect(() => {
+    if (cartPulse === 0) return;
+    setIsCartPulsing(true);
+    const timer = window.setTimeout(() => setIsCartPulsing(false), 320);
+    return () => window.clearTimeout(timer);
+  }, [cartPulse]);
+
+  useEffect(() => {
+    if (!serviceNotice) return;
+    const timer = window.setTimeout(() => setServiceNotice(""), 3500);
+    return () => window.clearTimeout(timer);
+  }, [serviceNotice]);
+
+  const categoriesWithItems = useMemo(
+    () => categories.filter((category) => category.menuItems.length > 0),
+    [categories],
   );
+
+  useEffect(() => {
+    if (categoriesWithItems.length === 0) return;
+    setActiveCategory((current) =>
+      categoriesWithItems.some((c) => c.id === current)
+        ? current
+        : categoriesWithItems[0].id,
+    );
+  }, [categoriesWithItems]);
+
+  useEffect(() => {
+    if (categoriesWithItems.length === 0) return;
+    let rafId = 0;
+
+    const updateActiveCategoryOnScroll = () => {
+      rafId = 0;
+      const anchorOffset = 140;
+      let currentId = categoriesWithItems[0].id;
+
+      for (const category of categoriesWithItems) {
+        const element = sectionRefs.current[category.id];
+        if (!element) continue;
+        if (element.getBoundingClientRect().top <= anchorOffset) {
+          currentId = category.id;
+        } else {
+          break;
+        }
+      }
+
+      setActiveCategory((previous) =>
+        previous === currentId ? previous : currentId,
+      );
+    };
+
+    const handleScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(updateActiveCategoryOnScroll);
+    };
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", handleScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [categoriesWithItems]);
+
+  useEffect(() => {
+    if (!activeCategory) return;
+    const chip = tabRefs.current[activeCategory];
+    chip?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+      inline: "nearest",
+    });
+  }, [activeCategory]);
+
   const itemCount = cart.reduce((sum, line) => sum + line.quantity, 0);
   const totalAmount = cart.reduce(
     (sum, line) => sum + lineUnitPrice(line) * line.quantity,
     0,
   );
 
-  function chooseOptions(
-    item: MenuItem,
-    selections: Record<string, string[]>,
-  ) {
-    return item.modifierGroups.flatMap(({ modifierGroup }) => {
-      const selectedIds = selections[`${item.id}:${modifierGroup.id}`] ?? [];
-      if (
-        selectedIds.length < modifierGroup.minSelect ||
-        selectedIds.length > modifierGroup.maxSelect ||
-        (modifierGroup.isRequired && selectedIds.length === 0)
-      ) {
-        throw new Error(`"${modifierGroup.name}" seçimini tamamlayın.`);
-      }
-      return modifierGroup.options.filter((option) => selectedIds.includes(option.id));
-    });
+  function selectCategory(categoryId: string) {
+    setActiveCategory(categoryId);
+    const section = sectionRefs.current[categoryId];
+    section?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  function toggleDraftModifier(
-    item: MenuItem,
-    group: ModifierGroup,
-    optionId: string,
-  ) {
-    const key = `${item.id}:${group.id}`;
-    setDraftOptions((current) => {
-      const selected = current[key] ?? [];
-      const next = selected.includes(optionId)
-        ? selected.filter((id) => id !== optionId)
-        : group.maxSelect === 1
-          ? [optionId]
-          : selected.length < group.maxSelect
-            ? [...selected, optionId]
-            : selected;
-      return { ...current, [key]: next };
-    });
-  }
-
-  function addToCart(
+  function addLineToCart(
     menuItem: MenuItem,
-    selections = selectedOptions,
-    noteDraft = notes[menuItem.id] ?? "",
+    modifiers: ModifierOption[] = [],
+    noteDraft = "",
   ) {
-    const chosen = chooseOptions(menuItem, selections);
+    const remainingStock = getRemainingStockForProduct(menuItem, cart);
+    if (remainingStock !== null && remainingStock <= 0) {
+      setError(`"${menuItem.name}" için günlük stok sınırına ulaşıldı.`);
+      return;
+    }
+
     const note = noteDraft.trim();
-    const key = `${menuItem.id}:${chosen.map((option) => option.id).sort().join(",")}:${note}`;
+    const sortedOptionIds = modifiers.map((option) => option.id).sort().join(",");
+    const matchesLine = (line: CartLine) =>
+      line.menuItem.id === menuItem.id &&
+      line.note.trim() === note &&
+      line.modifiers.map((option) => option.id).sort().join(",") === sortedOptionIds;
+
+    const existingLine = cart.find(matchesLine);
+    if (existingLine && existingLine.quantity >= MAX_ORDER_LINE_QUANTITY) {
+      setError(`Bir kalemden tek seferde en fazla ${MAX_ORDER_LINE_QUANTITY} adet eklenebilir.`);
+      return;
+    }
+
+    const key = existingLine
+      ? existingLine.key
+      : `${buildCartLineKey(menuItem.id, modifiers.map((option) => option.id), note)}:${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
     setCart((current) => {
-      const existing = current.find((line) => line.key === key);
-      if (existing) {
+      const currentRemaining = getRemainingStockForProduct(menuItem, current);
+      if (currentRemaining !== null && currentRemaining <= 0) return current;
+      const currentExisting = current.find(matchesLine);
+      if (currentExisting) {
+        if (currentExisting.quantity >= MAX_ORDER_LINE_QUANTITY) return current;
         return current.map((line) =>
-          line.key === key ? { ...line, quantity: line.quantity + 1 } : line,
+          line.key === currentExisting.key
+            ? { ...line, quantity: line.quantity + 1 }
+            : line,
         );
       }
-      return [
-        ...current,
-        { key, menuItem, quantity: 1, note, modifiers: chosen },
-      ];
+      return [...current, { key, menuItem, quantity: 1, note, modifiers }];
     });
     setError("");
-    setToast(`${menuItem.name} sepete eklendi.`);
+    setCartPulse((count) => count + 1);
   }
 
-  function openOptions(item: MenuItem) {
-    setConfiguringItem(item);
-    setDraftOptions(selectedOptions);
-    setDraftNote(notes[item.id] ?? "");
-    setModifierError("");
-    setError("");
-  }
-
-  function confirmOptions() {
-    if (!configuringItem) return;
-    try {
-      chooseOptions(configuringItem, draftOptions);
-      setSelectedOptions(draftOptions);
-      setNotes((current) => ({ ...current, [configuringItem.id]: draftNote }));
-      addToCart(configuringItem, draftOptions, draftNote);
-      setConfiguringItem(null);
-      setModifierError("");
-    } catch (selectionError) {
-      setModifierError(
-        selectionError instanceof Error
-          ? selectionError.message
-          : "Ürün seçeneklerini tamamlayın.",
-      );
-    }
+  function decrementSimpleProduct(menuItem: MenuItem) {
+    setCart((current) => {
+      let targetIndex = -1;
+      for (let i = current.length - 1; i >= 0; i -= 1) {
+        if (current[i].menuItem.id === menuItem.id) {
+          targetIndex = i;
+          break;
+        }
+      }
+      if (targetIndex === -1) return current;
+      return current
+        .map((line, idx) =>
+          idx === targetIndex ? { ...line, quantity: line.quantity - 1 } : line,
+        )
+        .filter((line) => line.quantity > 0);
+    });
+    setCartPulse((count) => count + 1);
   }
 
   function changeQuantity(key: string, change: number) {
     setCart((current) =>
       current
-        .map((line) =>
-          line.key === key
-            ? { ...line, quantity: line.quantity + change }
-            : line,
-        )
+        .map((line) => {
+          if (line.key !== key) return line;
+          const maxQuantity = getMaxQuantityForLine(line, current);
+          const nextQuantity = Math.min(maxQuantity, line.quantity + change);
+          return { ...line, quantity: nextQuantity };
+        })
         .filter((line) => line.quantity > 0),
+    );
+    setCartPulse((count) => count + 1);
+  }
+
+  function updateCartNote(key: string, note: string) {
+    setCart((current) =>
+      current.map((line) => (line.key === key ? { ...line, note } : line)),
     );
   }
 
-  async function submitOrder() {
+  async function sendOrder(tableCode?: string) {
     if (!qrToken || cart.length === 0 || submitting) return;
     setSubmitting(true);
     setError("");
+    const submittedItemCount = itemCount;
+
     try {
       const response = await fetch("/api/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          token: qrToken,
-          items: cart.map((line) => ({
-            menuItemId: line.menuItem.id,
-            quantity: line.quantity,
-            note: line.note || null,
-            modifierOptionIds: line.modifiers.map((option) => option.id),
-            expectedUnitPrice: String(line.menuItem.price),
-          })),
-        }),
+        body: JSON.stringify(buildOrderPayload(qrToken, cart, tableCode)),
       });
-      const result = (await response.json()) as { error?: string };
-      if (!response.ok) throw new Error(result.error ?? "Sipariş oluşturulamadı.");
+      const result = (await response.json()) as {
+        id?: string;
+        orderNumber?: number;
+        totalAmount?: string | number;
+        createdAt?: string;
+        error?: string;
+      };
+      if (!response.ok || !result.id) {
+        throw new Error(result.error ?? "Sipariş oluşturulamadı.");
+      }
+
+      clearStoredCart(qrToken);
       setCart([]);
       setDrawerOpen(false);
-      setToast("Siparişiniz mutfağa iletildi.");
+      setTableStatus((current) =>
+        current === "AVAILABLE" ? "OCCUPIED" : current,
+      );
+      setConfirmedOrder({
+        id: result.id,
+        orderNumber: result.orderNumber ?? 1,
+        tableNumber: tableNumber ?? 0,
+        itemCount: submittedItemCount,
+        totalAmount: result.totalAmount ?? (totalAmount / 100).toFixed(2),
+        createdAt: result.createdAt ?? new Date().toISOString(),
+      });
     } catch (orderError) {
       setError(
         orderError instanceof Error
@@ -314,7 +381,7 @@ export default function MenuPage() {
       const result = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(result.error ?? "Talep iletilemedi.");
       if (type === "REQUEST_BILL") setTableStatus("BILL_REQUESTED");
-      setToast(
+      setServiceNotice(
         type === "CALL_WAITER"
           ? "Garson çağrınız iletildi."
           : "Hesap isteğiniz iletildi.",
@@ -332,89 +399,59 @@ export default function MenuPage() {
 
   return (
     <main className="menu-page">
-      <header className="menu-header">
-        <a className="brand-mark" href="/" aria-label="Lokanta ana sayfa">
-          <span className="brand-icon"><Utensils size={19} /></span>
-          <span>lokanta<span className="brand-dot">.</span></span>
-        </a>
-        <div className="restaurant-label">GÜNÜN MENÜSÜ</div>
-        {tableNumber !== null ? (
-          <div className="table-badge" aria-label={`Masa ${tableNumber}`}>
-            <MapPin size={15} />
-            Masa {tableNumber}
-            <span className="lock-dot" />
-          </div>
-        ) : (
-          <span className="table-prompt">QR kodu doğrulanıyor</span>
-        )}
-      </header>
+      <MenuHeader
+        tableNumber={tableNumber}
+        tableStatus={tableStatus}
+        requestingService={requestingService}
+        onRequestService={(type) => void requestService(type)}
+      />
 
-      {toast && (
-        <div className="app-toast" role="status" aria-live="polite">
-          <CheckCircle2 size={20} />
-          <span>{toast}</span>
-          <button type="button" aria-label="Bildirimi kapat" onClick={() => setToast("")}>
-            <X size={17} />
+      {serviceNotice && (
+        <div className="app-toast menu-toast" role="status" aria-live="polite">
+          <CheckCircle2 size={18} />
+          <span>{serviceNotice}</span>
+          <button
+            type="button"
+            aria-label="Bildirimi kapat"
+            onClick={() => setServiceNotice("")}
+          >
+            <X size={16} />
           </button>
         </div>
       )}
 
-      <section className="menu-hero">
-        <div className="hero-copy">
-          <span className="eyebrow"><span /> TAZE • LEZZETLİ • SİZE ÖZEL</span>
-          <h1>Bugün ne<br /><em>yemek istersiniz?</em></h1>
-          <p>Mutfağımızdan sofranıza, özenle hazırlanan lezzetler.</p>
-        </div>
-        <div className="hero-art" aria-hidden="true">
-          <div className="hero-plate"><span>🍲</span></div>
-          <span className="hero-leaf leaf-one">✦</span>
-          <span className="hero-leaf leaf-two">✦</span>
-          <div className="hero-stamp">AFİYET<br />OLSUN</div>
-        </div>
-      </section>
-
       <section className="menu-content" aria-label="Menü">
-        <div className="section-heading">
-          <div>
-            <span className="eyebrow muted-eyebrow">ÖZENLE HAZIRLANDI</span>
-            <h2>Menümüz</h2>
-          </div>
-          <span className="fresh-label"><span /> Taze hazırlandı</span>
-        </div>
-
-        {tableNumber !== null && (
-          <div className="service-request-actions">
-            <button type="button" disabled={requestingService} onClick={() => void requestService("CALL_WAITER")}>
-              {requestingService ? <Loader2 className="spin" size={16} /> : <ChefHat size={16} />}
-              Garson Çağır
-            </button>
-            <button type="button" disabled={requestingService || tableStatus === "BILL_REQUESTED"} onClick={() => void requestService("REQUEST_BILL")}>
-              {requestingService ? <Loader2 className="spin" size={16} /> : <Check size={16} />}
-              {tableStatus === "BILL_REQUESTED" ? "Hesap İstendi" : "Hesap İste"}
-            </button>
-          </div>
+        {categoriesWithItems.length > 0 && (
+          <nav className="menu-category-tabs" aria-label="Menü kategorileri">
+            {categoriesWithItems.map((category) => (
+              <button
+                ref={(el) => {
+                  tabRefs.current[category.id] = el;
+                }}
+                type="button"
+                className={`menu-category-chip ${
+                  activeCategory === category.id ? "selected" : ""
+                }`}
+                key={category.id}
+                onClick={() => selectCategory(category.id)}
+              >
+                {category.name}
+              </button>
+            ))}
+          </nav>
         )}
 
-        <nav className="category-tabs" aria-label="Menü kategorileri">
-          <button
-            className={`category-tab ${activeCategory === "all" ? "selected" : ""}`}
-            onClick={() => setActiveCategory("all")}
-          >
-            Tümü
-          </button>
-          {categories.map((category) => (
-            <button
-              className={`category-tab ${activeCategory === category.id ? "selected" : ""}`}
-              key={category.id}
-              onClick={() => setActiveCategory(category.id)}
-            >
-              {category.name}
-            </button>
-          ))}
-        </nav>
+        {error && !drawerOpen && (
+          <p className="menu-inline-error" role="alert">
+            {error}
+          </p>
+        )}
+        {menuSyncError && (
+          <p className="menu-inline-error" role="alert">
+            {menuSyncError}
+          </p>
+        )}
 
-        {error && <p className="inline-error" role="alert">{error}</p>}
-        {menuSyncError && <p className="inline-error" role="alert">{menuSyncError}</p>}
         {loading ? (
           <LoadingSkeleton count={4} label="Menü hazırlanıyor" />
         ) : !tableNumber ? (
@@ -423,250 +460,104 @@ export default function MenuPage() {
             title="Masa QR kodu gerekli"
             description={error || "Sipariş vermek için masanızdaki QR kodu tarayın."}
           />
+        ) : categoriesWithItems.length === 0 ? (
+          <EmptyState
+            icon={<Utensils size={27} />}
+            title="Menü hazırlanıyor"
+            description="Şu anda satışa açık ürün bulunmuyor."
+            className="empty-menu"
+          />
         ) : (
-          <div className="product-list">
-            {visibleCategories.map((category) => (
-              <section className="product-category" key={category.id}>
-                {activeCategory === "all" && (
-                  <h3 className="category-title">{category.name}</h3>
-                )}
-                {category.menuItems.map((menuItem) => (
-                  <article className="product-card" key={menuItem.id}>
-                    <div className="product-image">
-                      {menuItem.imageUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={menuItem.imageUrl} alt="" />
-                      ) : (
-                        <span aria-hidden="true">🍽️</span>
-                      )}
-                    </div>
-                    <div className="product-info">
-                      <h3>{menuItem.name}</h3>
-                      <p>{menuItem.description || "Özenle hazırlanmış, taze ve lezzetli."}</p>
-                      {menuItem.modifierGroups.length === 0 && (
-                        <label className="note-input-wrap">
-                          <span>Ürün notu</span>
-                          <input
-                            type="text"
-                            maxLength={500}
-                            placeholder="Örn. soğansız olsun"
-                            value={notes[menuItem.id] ?? ""}
-                            onChange={(event) =>
-                              setNotes((current) => ({
-                                ...current,
-                                [menuItem.id]: event.target.value,
-                              }))
-                            }
-                          />
-                        </label>
-                      )}
-                      <div className="product-buy-row">
-                        <strong>{formatTryMinorUnits(toMinorUnits(menuItem.price))}</strong>
-                        <button
-                          className="add-button"
-                          onClick={() => {
-                            if (menuItem.modifierGroups.length > 0) {
-                              openOptions(menuItem);
-                            } else {
-                              addToCart(menuItem);
-                            }
-                          }}
-                          aria-label={`${menuItem.name} sepete ekle`}
-                        >
-                          {menuItem.modifierGroups.length > 0
-                            ? <><SlidersHorizontal size={15} /> Seçenekleri Belirle</>
-                            : <><Plus size={16} /> Ekle</>}
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                ))}
+          <div className="menu-sections">
+            {categoriesWithItems.map((category) => (
+              <section
+                className="menu-category-section"
+                key={category.id}
+                id={`menu-category-${category.id}`}
+                ref={(el) => {
+                  sectionRefs.current[category.id] = el;
+                }}
+              >
+                <div className="menu-category-heading">
+                  <h2>{category.name}</h2>
+                  <span>{category.menuItems.length} çeşit</span>
+                </div>
+                <div className="menu-card-grid">
+                  {category.menuItems.map((menuItem) => (
+                    <ProductCard
+                      key={menuItem.id}
+                      menuItem={menuItem}
+                      quantityInCart={getCartQuantityForProduct(cart, menuItem.id)}
+                      remainingStock={getRemainingStockForProduct(menuItem, cart)}
+                      onQuickAdd={(item) => addLineToCart(item)}
+                      onQuickDecrement={(item) => decrementSimpleProduct(item)}
+                      onOpenOptions={(item) => {
+                        setError("");
+                        setConfiguringItem(item);
+                      }}
+                    />
+                  ))}
+                </div>
               </section>
             ))}
-            {categories.every((category) => category.menuItems.length === 0) && (
-              <EmptyState
-                icon={<Utensils size={27} />}
-                title="Menü hazırlanıyor"
-                description="Şu anda satışa açık ürün bulunmuyor."
-                className="empty-menu"
-              />
-            )}
           </div>
         )}
       </section>
 
-      {configuringItem && (
-        <div
-          className="modal-backdrop drawer-backdrop"
-          onClick={() => setConfiguringItem(null)}
-        >
-          <section
-            className="modifier-drawer"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="modifier-title"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="drawer-handle" />
-            <div className="drawer-heading">
-              <div>
-                <span className="eyebrow muted-eyebrow">TAM İSTEDİĞİNİZ GİBİ</span>
-                <h2 id="modifier-title">{configuringItem.name}</h2>
-              </div>
-              <button
-                className="icon-button"
-                type="button"
-                onClick={() => setConfiguringItem(null)}
-                aria-label="Seçenekleri kapat"
-              >
-                <X size={20} />
-              </button>
-            </div>
-            <div className="modifier-drawer-body">
-              {configuringItem.modifierGroups.map(({ modifierGroup }) => {
-                const key = `${configuringItem.id}:${modifierGroup.id}`;
-                const selected = draftOptions[key] ?? [];
-                return (
-                  <fieldset className="modifier-choice-group" key={modifierGroup.id}>
-                    <legend>
-                      <span>{modifierGroup.name}</span>
-                      <small>
-                        {modifierGroup.isRequired ? "Zorunlu" : "İsteğe bağlı"}
-                        {modifierGroup.maxSelect > 1
-                          ? ` · En fazla ${modifierGroup.maxSelect}`
-                          : ""}
-                      </small>
-                    </legend>
-                    {modifierGroup.options.map((option) => (
-                      <label className="modifier-choice" key={option.id}>
-                        <input
-                          type={modifierGroup.maxSelect === 1 ? "radio" : "checkbox"}
-                          name={key}
-                          checked={selected.includes(option.id)}
-                          onChange={() =>
-                            toggleDraftModifier(configuringItem, modifierGroup, option.id)
-                          }
-                        />
-                        <span>{option.name}</span>
-                        <strong>
-                          {toMinorUnits(option.priceDelta) > 0
-                            ? `+${formatTryMinorUnits(toMinorUnits(option.priceDelta))}`
-                            : "Dahil"}
-                        </strong>
-                      </label>
-                    ))}
-                  </fieldset>
-                );
-              })}
-              <label className="modifier-note">
-                <span>Ürün notu <small>(isteğe bağlı)</small></span>
-                <textarea
-                  maxLength={500}
-                  rows={2}
-                  value={draftNote}
-                  placeholder="Örn. soğansız olsun"
-                  onChange={(event) => setDraftNote(event.target.value)}
-                />
-              </label>
-              {modifierError && <p className="inline-error" role="alert">{modifierError}</p>}
-            </div>
-            <div className="modifier-drawer-footer">
-              <span>
-                Ürün toplamı
-                <strong>
-                  {formatTryMinorUnits(
-                    toMinorUnits(configuringItem.price) +
-                    configuringItem.modifierGroups.reduce(
-                      (sum, { modifierGroup }) =>
-                        sum +
-                        modifierGroup.options
-                          .filter((option) =>
-                            (draftOptions[`${configuringItem.id}:${modifierGroup.id}`] ?? [])
-                              .includes(option.id),
-                          )
-                          .reduce((groupSum, option) => groupSum + toMinorUnits(option.priceDelta), 0),
-                      0,
-                    ),
-                  )}
-                </strong>
-              </span>
-              <button className="checkout-button" type="button" onClick={confirmOptions}>
-                <Plus size={18} /> Sepete Ekle
-              </button>
-            </div>
-          </section>
-        </div>
-      )}
+      <ModifierDrawer
+        key={configuringItem?.id ?? "closed"}
+        item={configuringItem}
+        remainingStock={
+          configuringItem
+            ? getRemainingStockForProduct(configuringItem, cart)
+            : null
+        }
+        onClose={() => setConfiguringItem(null)}
+        onConfirm={(item, chosen, note) => {
+          addLineToCart(item, chosen, note);
+          setConfiguringItem(null);
+        }}
+      />
 
       {itemCount > 0 && (
-        <button className="cart-bar" onClick={() => setDrawerOpen(true)}>
-          <span className="cart-icon-wrap"><ShoppingBag size={20} /><b>{itemCount}</b></span>
-          <span className="cart-bar-label">Sepeti Görüntüle <small>({itemCount} Ürün)</small></span>
-          <strong>{formatTryMinorUnits(totalAmount)}</strong>
-          <ChevronRight className="cart-chevron" size={18} />
+        <button
+          type="button"
+          className={`menu-cart-bar ${isCartPulsing ? "pulse" : ""}`}
+          onClick={() => {
+            setError("");
+            setDrawerOpen(true);
+          }}
+        >
+          <span className="menu-cart-badge">
+            <ShoppingBag size={18} aria-hidden="true" />
+            <b>{itemCount}</b>
+          </span>
+          <span className="menu-cart-label">Sepeti Görüntüle</span>
+          <strong className="menu-cart-total">
+            {formatTryMinorUnits(totalAmount)}
+          </strong>
+          <ChevronRight size={18} aria-hidden="true" />
         </button>
       )}
 
-      {drawerOpen && (
-        <div className="modal-backdrop drawer-backdrop" onClick={() => setDrawerOpen(false)}>
-          <section
-            className="cart-drawer"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="cart-title"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="drawer-handle" />
-            <div className="drawer-heading">
-              <div>
-                <span className="eyebrow muted-eyebrow">LEZZETLERİNİZ HAZIR</span>
-                <h2 id="cart-title">Sepetiniz <span>({itemCount})</span></h2>
-              </div>
-              <button className="icon-button" onClick={() => setDrawerOpen(false)} aria-label="Sepeti kapat">
-                <X size={20} />
-              </button>
-            </div>
-            <div className="drawer-items">
-              {cart.map((line) => (
-                <article className="drawer-item" key={line.key}>
-                  <div className="drawer-item-main">
-                    <div>
-                      <h3>{line.menuItem.name}</h3>
-                      {line.modifiers.length > 0 && (
-                        <p>{line.modifiers.map((option) => option.name).join(", ")}</p>
-                      )}
-                      {line.note && <p>Not: {line.note}</p>}
-                      <strong>{formatTryMinorUnits(lineUnitPrice(line) * line.quantity)}</strong>
-                    </div>
-                    <div className="quantity-control">
-                      <button onClick={() => changeQuantity(line.key, -1)} aria-label={`${line.menuItem.name} adedini azalt`}>
-                        <Minus size={14} />
-                      </button>
-                      <span>{line.quantity}</span>
-                      <button onClick={() => changeQuantity(line.key, 1)} aria-label={`${line.menuItem.name} adedini artır`}>
-                        <Plus size={14} />
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              ))}
-            </div>
-            {error && <p className="inline-error" role="alert">{error}</p>}
-            <div className="drawer-bottom">
-              <div className="total-row"><span>Toplam</span><strong>{formatTryMinorUnits(totalAmount)}</strong></div>
-              <button
-                className="checkout-button"
-                onClick={() => void submitOrder()}
-                disabled={itemCount === 0 || submitting || !qrToken}
-              >
-                {submitting ? <Loader2 className="spin" size={18} /> : <><Check size={18} /> Siparişi Onayla</>}
-                {!submitting && <span>{formatTryMinorUnits(totalAmount)}</span>}
-              </button>
-              <p className="secure-note"><Utensils size={14} /> Siparişiniz doğrudan mutfağa iletilir.</p>
-            </div>
-          </section>
-        </div>
-      )}
+      <CartDrawer
+        open={drawerOpen}
+        cart={cart}
+        itemCount={itemCount}
+        totalAmount={totalAmount}
+        submitting={submitting}
+        qrToken={qrToken}
+        error={error}
+        onClose={() => setDrawerOpen(false)}
+        onChangeQuantity={changeQuantity}
+        onUpdateNote={updateCartNote}
+        onSubmitOrder={() => void sendOrder()}
+      />
+
+      <OrderConfirmationModal
+        order={confirmedOrder}
+        onClose={() => setConfirmedOrder(null)}
+      />
     </main>
   );
 }

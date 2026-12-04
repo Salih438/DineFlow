@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
+import { normalizeMenuImageUrl } from "@/lib/menu-validation";
 import { prisma } from "@/lib/prisma";
 import { requireStaffSession } from "@/lib/request-session";
 
@@ -64,7 +65,7 @@ export async function POST(request: NextRequest) {
     Math.round(body.price * 100) / 100 !== body.price ||
     (body.description !== undefined &&
       body.description !== null &&
-      typeof body.description !== "string") ||
+      (typeof body.description !== "string" || body.description.trim().length > 500)) ||
     (body.imageUrl !== undefined &&
       body.imageUrl !== null &&
       typeof body.imageUrl !== "string") ||
@@ -74,6 +75,11 @@ export async function POST(request: NextRequest) {
       { error: "Ürün adı, kategori ve iki ondalık basamağa kadar geçerli fiyat gereklidir." },
       { status: 400 },
     );
+  }
+
+  const imageResult = normalizeMenuImageUrl(body.imageUrl);
+  if (!imageResult.ok) {
+    return NextResponse.json({ error: imageResult.error }, { status: 400 });
   }
 
   try {
@@ -86,10 +92,7 @@ export async function POST(request: NextRequest) {
             : null,
         price: new Prisma.Decimal(body.price),
         categoryId: body.categoryId,
-        imageUrl:
-          typeof body.imageUrl === "string" && body.imageUrl.trim()
-            ? body.imageUrl.trim()
-            : null,
+        imageUrl: imageResult.value,
         isAvailable:
           typeof body.isAvailable === "boolean" ? body.isAvailable : true,
       },

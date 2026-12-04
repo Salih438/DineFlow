@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
+import { normalizeMenuImageUrl } from "@/lib/menu-validation";
 import { prisma } from "@/lib/prisma";
 import { requireStaffSession } from "@/lib/request-session";
 
@@ -45,6 +46,8 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
 
   const data: {
     name?: string;
+    description?: string | null;
+    imageUrl?: string | null;
     price?: Prisma.Decimal;
     isAvailable?: boolean;
   } = {};
@@ -54,6 +57,28 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       return NextResponse.json({ error: "Ürün adı boş olamaz." }, { status: 400 });
     }
     data.name = body.name.trim();
+  }
+  if ("description" in body) {
+    if (
+      body.description !== null &&
+      (typeof body.description !== "string" || body.description.trim().length > 500)
+    ) {
+      return NextResponse.json(
+        { error: "Açıklama en fazla 500 karakter olabilir." },
+        { status: 400 },
+      );
+    }
+    data.description =
+      typeof body.description === "string" && body.description.trim()
+        ? body.description.trim()
+        : null;
+  }
+  if ("imageUrl" in body) {
+    const imageResult = normalizeMenuImageUrl(body.imageUrl);
+    if (!imageResult.ok) {
+      return NextResponse.json({ error: imageResult.error }, { status: 400 });
+    }
+    data.imageUrl = imageResult.value;
   }
   if ("price" in body) {
     if (!isPrice(body.price)) {
@@ -70,7 +95,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
 
   if (Object.keys(data).length === 0) {
     return NextResponse.json(
-      { error: "Güncellenecek ad, fiyat veya satış durumu belirtilmelidir." },
+      { error: "Güncellenecek alan belirtilmelidir." },
       { status: 400 },
     );
   }
@@ -88,6 +113,15 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       error.code === "P2025"
     ) {
       return NextResponse.json({ error: "Ürün bulunamadı." }, { status: 404 });
+    }
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      return NextResponse.json(
+        { error: "Bu kategoride aynı isimli bir ürün zaten var." },
+        { status: 409 },
+      );
     }
 
     console.error("Ürün güncellenirken hata oluştu:", error);

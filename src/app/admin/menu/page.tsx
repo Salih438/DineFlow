@@ -4,6 +4,7 @@ import {
   BarChart3,
   CircleDollarSign,
   Loader2,
+  Pencil,
   Plus,
   Save,
   Tags,
@@ -16,6 +17,7 @@ import type { FormEvent } from "react";
 import { EmptyState } from "@/components/EmptyState";
 import { LoadingSkeleton } from "@/components/LoadingSkeleton";
 import { ApiHttpError, readApiJson, redirectToLogin } from "@/lib/client-http";
+import { normalizeMenuImageUrl } from "@/lib/menu-validation";
 import { formatTryMinorUnits, toMinorUnits } from "@/lib/money";
 
 type AdminMenuItem = {
@@ -60,6 +62,9 @@ export default function AdminMenuPage() {
   const [productCategoryId, setProductCategoryId] = useState("");
   const [productImageUrl, setProductImageUrl] = useState("");
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
+  const [editingItemId, setEditingItemId] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editImageUrl, setEditImageUrl] = useState("");
   const dirtyPriceIds = useRef(new Set<string>());
 
   const refreshData = useCallback(async (preservePriceDrafts = false) => {
@@ -174,6 +179,11 @@ export default function AdminMenuPage() {
 
   async function addProduct(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const imageCheck = normalizeMenuImageUrl(productImageUrl);
+    if (!imageCheck.ok) {
+      setError(imageCheck.error);
+      return;
+    }
     setSavingProduct(true);
     setError("");
     setNotice("");
@@ -186,7 +196,7 @@ export default function AdminMenuPage() {
           description: productDescription || null,
           price: Number(productPrice),
           categoryId: productCategoryId,
-          imageUrl: productImageUrl || null,
+          imageUrl: imageCheck.value,
           isAvailable: true,
         }),
       });
@@ -208,7 +218,24 @@ export default function AdminMenuPage() {
     }
   }
 
-  async function patchItem(item: AdminMenuItem, update: { price?: number; isAvailable?: boolean }) {
+  async function patchItem(
+    item: AdminMenuItem,
+    update: {
+      price?: number;
+      isAvailable?: boolean;
+      description?: string | null;
+      imageUrl?: string | null;
+    },
+  ) {
+    if ("imageUrl" in update) {
+      const imageCheck = normalizeMenuImageUrl(update.imageUrl);
+      if (!imageCheck.ok) {
+        setError(imageCheck.error);
+        return false;
+      }
+      update = { ...update, imageUrl: imageCheck.value };
+    }
+
     setBusyItemId(item.id);
     setError("");
     setNotice("");
@@ -235,19 +262,47 @@ export default function AdminMenuPage() {
         [updatedItem.id]: String(updatedItem.price),
       }));
       dirtyPriceIds.current.delete(updatedItem.id);
-      setNotice(
-        update.isAvailable === undefined
-          ? `${updatedItem.name} fiyatı güncellendi.`
-          : `${updatedItem.name} ${updatedItem.isAvailable ? "satışa açıldı" : "tükendi olarak işaretlendi"}.`,
-      );
+      if (update.isAvailable !== undefined) {
+        setNotice(
+          `${updatedItem.name} ${updatedItem.isAvailable ? "satışa açıldı" : "tükendi olarak işaretlendi"}.`,
+        );
+      } else if (update.price !== undefined) {
+        setNotice(`${updatedItem.name} fiyatı güncellendi.`);
+      } else {
+        setNotice(`${updatedItem.name} bilgileri güncellendi.`);
+      }
+      return true;
     } catch (updateError) {
       if (updateError instanceof ApiHttpError && updateError.status === 401) {
         redirectToLogin();
-        return;
+        return false;
       }
       setError(updateError instanceof Error ? updateError.message : "Ürün güncellenemedi.");
+      return false;
     } finally {
       setBusyItemId("");
+    }
+  }
+
+  function startEditingItem(item: AdminMenuItem) {
+    if (editingItemId === item.id) {
+      setEditingItemId("");
+      return;
+    }
+    setEditingItemId(item.id);
+    setEditDescription(item.description ?? "");
+    setEditImageUrl(item.imageUrl ?? "");
+    setError("");
+  }
+
+  async function saveItemDetails(event: FormEvent<HTMLFormElement>, item: AdminMenuItem) {
+    event.preventDefault();
+    const ok = await patchItem(item, {
+      description: editDescription.trim() || null,
+      imageUrl: editImageUrl.trim() || null,
+    });
+    if (ok) {
+      setEditingItemId("");
     }
   }
 
@@ -347,7 +402,7 @@ export default function AdminMenuPage() {
               <label className="admin-field"><span>Ürün adı</span><input required maxLength={150} value={productName} onChange={(event) => setProductName(event.target.value)} placeholder="Ürün adı" /></label>
               <label className="admin-field"><span>Kategori</span><select required value={productCategoryId} onChange={(event) => setProductCategoryId(event.target.value)} disabled={categories.length === 0}><option value="" disabled>Kategori seçin</option>{categories.map((category) => <option value={category.id} key={category.id}>{category.name}</option>)}</select></label>
               <label className="admin-field"><span>Fiyat (₺)</span><input required type="number" min="0.01" max="99999999.99" step="0.01" value={productPrice} onChange={(event) => setProductPrice(event.target.value)} placeholder="0,00" /></label>
-              <label className="admin-field"><span>Görsel URL (isteğe bağlı)</span><input type="url" value={productImageUrl} onChange={(event) => setProductImageUrl(event.target.value)} placeholder="https://..." /></label>
+              <label className="admin-field"><span>Görsel URL (isteğe bağlı)</span><input type="text" value={productImageUrl} onChange={(event) => setProductImageUrl(event.target.value)} placeholder="https://... veya /menu/ornek.jpg" /></label>
               <label className="admin-field admin-field-wide"><span>Açıklama (isteğe bağlı)</span><input maxLength={500} value={productDescription} onChange={(event) => setProductDescription(event.target.value)} placeholder="Ürün açıklaması" /></label>
             </div>
             <button className="admin-submit-button" type="submit" disabled={savingProduct || categories.length === 0}>
@@ -383,34 +438,81 @@ export default function AdminMenuPage() {
                   ) : (
                     <div className="admin-item-list">
                       {category.menuItems.map((item) => (
-                        <article className={`admin-item-row ${item.isAvailable ? "" : "item-unavailable"}`} key={item.id}>
-                          <span className="admin-item-icon"><Utensils size={16} /></span>
-                          <div className="admin-item-details"><strong>{item.name}</strong><small>{item.description || "Açıklama eklenmemiş"}</small></div>
-                          <label className="quick-price-field"><span>₺</span><input aria-label={`${item.name} fiyatı`} type="number" min="0.01" max="99999999.99" step="0.01" value={priceDrafts[item.id] ?? String(item.price)} onChange={(event) => {
-                            dirtyPriceIds.current.add(item.id);
-                            setPriceDrafts((current) => ({ ...current, [item.id]: event.target.value }));
-                          }} /></label>
-                          <button
-                            className="price-save-button"
-                            aria-label={`${item.name} fiyatını kaydet`}
-                            disabled={busyItemId === item.id || Number(priceDrafts[item.id]) === Number(item.price)}
-                            onClick={() => void patchItem(item, { price: Number(priceDrafts[item.id]) })}
-                          >
-                            {busyItemId === item.id ? <Loader2 className="spin" size={15} /> : <Save size={15} />}
-                          </button>
-                          <button
-                            className={`availability-toggle ${item.isAvailable ? "available" : ""}`}
-                            role="switch"
-                            aria-checked={item.isAvailable}
-                            aria-label={`${item.name}: ${item.isAvailable ? "Satışta" : "Tükendi"}`}
-                            disabled={busyItemId === item.id}
-                            onClick={() => void patchItem(item, { isAvailable: !item.isAvailable })}
-                          >
-                            <span />
-                          </button>
-                          <span className={`availability-label ${item.isAvailable ? "available-text" : ""}`}>{item.isAvailable ? "Satışta" : "Tükendi"}</span>
-                          <button className="remove-item-button" aria-label={`${item.name} ürününü kaldır`} disabled={busyItemId === item.id} onClick={() => void removeItem(item)}><Trash2 size={15} /></button>
-                        </article>
+                        <div className="admin-item-block" key={item.id}>
+                          <article className={`admin-item-row ${item.isAvailable ? "" : "item-unavailable"}`}>
+                            <span className="admin-item-icon"><Utensils size={16} /></span>
+                            <div className="admin-item-details">
+                              <strong>{item.name}</strong>
+                              <small>{item.description || "Açıklama eklenmemiş"}</small>
+                              <button
+                                type="button"
+                                className="admin-item-edit-trigger"
+                                aria-expanded={editingItemId === item.id}
+                                onClick={() => startEditingItem(item)}
+                              >
+                                <Pencil size={12} />
+                                {editingItemId === item.id ? "Düzenlemeyi kapat" : "Açıklama & Görsel"}
+                              </button>
+                            </div>
+                            <label className="quick-price-field"><span>₺</span><input aria-label={`${item.name} fiyatı`} type="number" min="0.01" max="99999999.99" step="0.01" value={priceDrafts[item.id] ?? String(item.price)} onChange={(event) => {
+                              dirtyPriceIds.current.add(item.id);
+                              setPriceDrafts((current) => ({ ...current, [item.id]: event.target.value }));
+                            }} /></label>
+                            <button
+                              className="price-save-button"
+                              aria-label={`${item.name} fiyatını kaydet`}
+                              disabled={busyItemId === item.id || Number(priceDrafts[item.id]) === Number(item.price)}
+                              onClick={() => void patchItem(item, { price: Number(priceDrafts[item.id]) })}
+                            >
+                              {busyItemId === item.id ? <Loader2 className="spin" size={15} /> : <Save size={15} />}
+                            </button>
+                            <button
+                              className={`availability-toggle ${item.isAvailable ? "available" : ""}`}
+                              role="switch"
+                              aria-checked={item.isAvailable}
+                              aria-label={`${item.name}: ${item.isAvailable ? "Satışta" : "Tükendi"}`}
+                              disabled={busyItemId === item.id}
+                              onClick={() => void patchItem(item, { isAvailable: !item.isAvailable })}
+                            >
+                              <span />
+                            </button>
+                            <span className={`availability-label ${item.isAvailable ? "available-text" : ""}`}>{item.isAvailable ? "Satışta" : "Tükendi"}</span>
+                            <button className="remove-item-button" aria-label={`${item.name} ürününü kaldır`} disabled={busyItemId === item.id} onClick={() => void removeItem(item)}><Trash2 size={15} /></button>
+                          </article>
+                          {editingItemId === item.id && (
+                            <form className="admin-item-edit-panel" onSubmit={(event) => void saveItemDetails(event, item)}>
+                              <label className="admin-field">
+                                <span>Açıklama</span>
+                                <input
+                                  type="text"
+                                  maxLength={500}
+                                  value={editDescription}
+                                  onChange={(event) => setEditDescription(event.target.value)}
+                                  placeholder="Ürün açıklaması"
+                                />
+                              </label>
+                              <label className="admin-field">
+                                <span>Görsel Adresi (https:// veya /menu/...)</span>
+                                <input
+                                  type="text"
+                                  maxLength={500}
+                                  value={editImageUrl}
+                                  onChange={(event) => setEditImageUrl(event.target.value)}
+                                  placeholder="https://... veya /menu/ornek.jpg"
+                                />
+                              </label>
+                              <div className="admin-item-edit-actions">
+                                <button type="button" className="admin-edit-cancel" onClick={() => setEditingItemId("")}>
+                                  Vazgeç
+                                </button>
+                                <button type="submit" className="admin-submit-button" disabled={busyItemId === item.id}>
+                                  {busyItemId === item.id ? <Loader2 className="spin" size={15} /> : <Save size={15} />}
+                                  Detayları Kaydet
+                                </button>
+                              </div>
+                            </form>
+                          )}
+                        </div>
                       ))}
                     </div>
                   )}

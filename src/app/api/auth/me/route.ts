@@ -1,10 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { clearAuthCookie } from "@/lib/auth";
 import {
-  clearAuthCookie,
-  createSessionToken,
-  setAuthCookie,
-} from "@/lib/auth";
-import { resolveStaffSession } from "@/lib/request-session";
+  refreshAuthCookieWithExpiry,
+  resolveStaffSession,
+} from "@/lib/request-session";
 
 export const runtime = "nodejs";
 
@@ -39,7 +38,11 @@ export async function GET(request: NextRequest) {
       role: resolved.session.role,
     });
     if (resolved.needsCookieRefresh) {
-      setAuthCookie(response, await createSessionToken(resolved.session));
+      await refreshAuthCookieWithExpiry(
+        response,
+        resolved.session,
+        resolved.expiresAt,
+      );
     }
     return response;
   } catch (error) {
