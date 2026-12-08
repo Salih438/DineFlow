@@ -1,7 +1,8 @@
 "use client";
 
-import { Loader2, MessageSquarePlus, Minus, Plus, X } from "lucide-react";
+import { Loader2, MessageSquarePlus, Minus, Plus, ShoppingBag, X } from "lucide-react";
 import { useRef, useState } from "react";
+import { EmptyState } from "@/components/EmptyState";
 import {
   type CartLine,
   getMaxQuantityForLine,
@@ -51,14 +52,14 @@ export function CartDrawer({
 
   return (
     <div
-      className="modal-backdrop drawer-backdrop menu-modal-backdrop"
+      className="modal-backdrop drawer-backdrop"
       onClick={() => {
         if (!submitting) onClose();
       }}
     >
       <section
         ref={drawerRef}
-        className="menu-sheet cart-drawer"
+        className="menu-sheet"
         role="dialog"
         aria-modal="true"
         aria-labelledby="cart-title"
@@ -86,74 +87,83 @@ export function CartDrawer({
         </div>
 
         <div className="drawer-items">
-          {cart.map((line) => {
-            const maxQuantity = getMaxQuantityForLine(line, cart);
-            const atLimit = line.quantity >= maxQuantity;
-            const noteVisible =
-              Boolean(openNoteKeys[line.key]) || line.note.trim().length > 0;
-            return (
-              <article className="drawer-item" key={line.key}>
-                <div className="drawer-item-main">
-                  <div className="drawer-item-copy">
-                    <h3>{line.menuItem.name}</h3>
-                    {line.modifiers.length > 0 && (
-                      <p>{line.modifiers.map((option) => option.name).join(", ")}</p>
-                    )}
-                    <strong>
-                      {formatTryMinorUnits(lineUnitPrice(line) * line.quantity)}
-                    </strong>
+          {cart.length === 0 ? (
+            <EmptyState
+              icon={<ShoppingBag size={24} />}
+              title="Sepetiniz boş"
+              description="Menüden ürün ekleyerek siparişinizi oluşturabilirsiniz."
+              className="menu-empty-cart"
+            />
+          ) : (
+            cart.map((line) => {
+              const maxQuantity = getMaxQuantityForLine(line, cart);
+              const atLimit = line.quantity >= maxQuantity;
+              const noteVisible =
+                Boolean(openNoteKeys[line.key]) || line.note.trim().length > 0;
+              return (
+                <article className="drawer-item" key={line.key}>
+                  <div className="drawer-item-main">
+                    <div className="drawer-item-copy">
+                      <h3>{line.menuItem.name}</h3>
+                      {line.modifiers.length > 0 && (
+                        <p>{line.modifiers.map((option) => option.name).join(", ")}</p>
+                      )}
+                      <strong>
+                        {formatTryMinorUnits(lineUnitPrice(line) * line.quantity)}
+                      </strong>
+                    </div>
+                    <div className="menu-card-stepper">
+                      <button
+                        type="button"
+                        className="menu-stepper-btn"
+                        disabled={submitting}
+                        onClick={() => onChangeQuantity(line.key, -1)}
+                        aria-label={`${line.menuItem.name} adedini azalt`}
+                      >
+                        <Minus size={15} />
+                      </button>
+                      <span className="menu-stepper-count">{line.quantity}</span>
+                      <button
+                        type="button"
+                        className="menu-stepper-btn"
+                        disabled={submitting || atLimit}
+                        onClick={() => onChangeQuantity(line.key, 1)}
+                        aria-label={`${line.menuItem.name} adedini artır`}
+                      >
+                        <Plus size={15} />
+                      </button>
+                    </div>
                   </div>
-                  <div className="menu-card-stepper">
-                    <button
-                      type="button"
-                      className="menu-stepper-btn"
-                      disabled={submitting}
-                      onClick={() => onChangeQuantity(line.key, -1)}
-                      aria-label={`${line.menuItem.name} adedini azalt`}
-                    >
-                      <Minus size={15} />
-                    </button>
-                    <span className="menu-stepper-count">{line.quantity}</span>
-                    <button
-                      type="button"
-                      className="menu-stepper-btn"
-                      disabled={submitting || atLimit}
-                      onClick={() => onChangeQuantity(line.key, 1)}
-                      aria-label={`${line.menuItem.name} adedini artır`}
-                    >
-                      <Plus size={15} />
-                    </button>
-                  </div>
-                </div>
 
-                {!noteVisible ? (
-                  <button
-                    type="button"
-                    className="menu-note-toggle"
-                    disabled={submitting}
-                    onClick={() =>
-                      setOpenNoteKeys((current) => ({ ...current, [line.key]: true }))
-                    }
-                  >
-                    <MessageSquarePlus size={15} aria-hidden="true" />
-                    <span>+ Not ekle</span>
-                  </button>
-                ) : (
-                  <label className="cart-note-field">
-                    <span>Ürün notu</span>
-                    <input
-                      type="text"
-                      maxLength={500}
+                  {!noteVisible ? (
+                    <button
+                      type="button"
+                      className="menu-note-toggle"
                       disabled={submitting}
-                      value={line.note}
-                      placeholder="Örn. acısız, sos ayrı"
-                      onChange={(event) => onUpdateNote(line.key, event.target.value)}
-                    />
-                  </label>
-                )}
-              </article>
-            );
-          })}
+                      onClick={() =>
+                        setOpenNoteKeys((current) => ({ ...current, [line.key]: true }))
+                      }
+                    >
+                      <MessageSquarePlus size={15} aria-hidden="true" />
+                      <span>+ Not ekle</span>
+                    </button>
+                  ) : (
+                    <label className="cart-note-field">
+                      <span>Ürün notu</span>
+                      <input
+                        type="text"
+                        maxLength={500}
+                        disabled={submitting}
+                        value={line.note}
+                        placeholder="Örn. acısız, sos ayrı"
+                        onChange={(event) => onUpdateNote(line.key, event.target.value)}
+                      />
+                    </label>
+                  )}
+                </article>
+              );
+            })
+          )}
         </div>
 
         {error && (
@@ -163,10 +173,6 @@ export function CartDrawer({
         )}
 
         <div className="drawer-bottom">
-          <div className="total-row">
-            <span>Toplam</span>
-            <strong>{formatTryMinorUnits(totalAmount)}</strong>
-          </div>
           <button
             type="button"
             className="menu-primary-btn"
@@ -178,7 +184,7 @@ export function CartDrawer({
                 <Loader2 className="spin" size={18} /> Gönderiliyor...
               </>
             ) : (
-              "Siparişi Gönder"
+              `Siparişi Gönder • ${formatTryMinorUnits(totalAmount)}`
             )}
           </button>
         </div>

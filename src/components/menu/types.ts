@@ -57,6 +57,7 @@ export type ConfirmedOrder = {
 export type OrderSubmitPayload = {
   token: string;
   tableCode?: string;
+  idempotencyKey?: string;
   items: {
     menuItemId: string;
     quantity: number;

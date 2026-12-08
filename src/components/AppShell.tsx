@@ -1,102 +1,166 @@
 "use client";
 
+import { UtensilsCrossed } from "lucide-react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { LogoutButton } from "@/components/LogoutButton";
+import { getHomePathForRole, type AuthRole } from "@/lib/auth";
 
-type AuthRole = "WAITER" | "KITCHEN" | "CASHIER" | "ADMIN";
+type NavLink = {
+  href: string;
+  label: string;
+};
 
-const staffLinks = [
-  { href: "/", label: "Panel" },
-  { href: "/menu", label: "QR Menü" },
-  { href: "/staff", label: "Mutfak & Servis" },
-];
+const ROLE_LABELS: Record<AuthRole, string> = {
+  WAITER: "Garson",
+  KITCHEN: "Mutfak",
+  CASHIER: "Kasiyer",
+  ADMIN: "Yönetici",
+};
 
-const adminLinks = [
-  ...staffLinks,
-  { href: "/cashier", label: "Kasa" },
-  { href: "/admin/menu", label: "Menü & Ciro" },
+const STAFF_LINKS: NavLink[] = [{ href: "/staff", label: "Mutfak & Servis" }];
+const CASHIER_LINKS: NavLink[] = [{ href: "/cashier", label: "Kasa" }];
+const ADMIN_LINKS: NavLink[] = [
+  { href: "/admin", label: "Özet" },
+  { href: "/admin/menu", label: "Menü" },
   { href: "/admin/tables", label: "Masalar" },
   { href: "/admin/qr", label: "QR Kodları" },
-];
-
-const cashierLinks = [
-  { href: "/", label: "Panel" },
+  { href: "/staff", label: "Mutfak & Servis" },
   { href: "/cashier", label: "Kasa" },
 ];
+
+type AuthMeResponse = {
+  authenticated?: boolean;
+  fullName?: string | null;
+  role: AuthRole | null;
+};
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [role, setRole] = useState<AuthRole | null>(null);
+  const [fullName, setFullName] = useState<string>("");
+
+  const isBareRoute =
+    pathname === "/" ||
+    pathname === "/menu" ||
+    pathname.startsWith("/menu/") ||
+    pathname === "/login";
+  const isCustomerPage =
+    pathname === "/menu" || pathname.startsWith("/menu/");
 
   useEffect(() => {
+    if (isBareRoute) return;
+
     let active = true;
     fetch("/api/auth/me", { cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) throw new Error("Oturum durumu alınamadı.");
-        return (await response.json()) as { role: AuthRole | null };
+        return (await response.json()) as AuthMeResponse;
       })
       .then((session) => {
-        if (active) setRole(session.role);
+        if (!active) return;
+        setRole(session.role);
+        setFullName(session.fullName ?? "");
       })
       .catch((error: unknown) => {
         console.error("Ortak gezinme oturum durumunu alamadı:", error);
-        if (active) setRole(null);
+        if (!active) return;
+        setRole(null);
+        setFullName("");
       });
     return () => {
       active = false;
     };
-  }, [pathname]);
+  }, [isBareRoute, pathname]);
 
-  const isCustomerPage = pathname === "/menu";
-  const isLoginPage = pathname === "/login";
   const links =
     role === "ADMIN"
-      ? adminLinks
+      ? ADMIN_LINKS
       : role === "CASHIER"
-        ? cashierLinks
+        ? CASHIER_LINKS
         : role === "WAITER" || role === "KITCHEN"
-          ? staffLinks
+          ? STAFF_LINKS
           : [];
+
+  const brandHref = role ? getHomePathForRole(role) : "/login";
 
   return (
     <>
-      {!isCustomerPage && !isLoginPage && (
+      {!isBareRoute && (
         <header className="app-navbar">
           <div className="app-navbar-inner">
-            <a className="brand-mark app-navbar-brand" href="/" aria-label="Lokanta ana sayfa">
-              <span className="brand-icon">L</span>
-              <span>lokanta<span className="brand-dot">.</span></span>
-            </a>
-            <nav className="app-navbar-links" aria-label="Modüller">
-              {links.map((link) => (
-                <a
-                  aria-current={pathname === link.href ? "page" : undefined}
-                  href={link.href}
-                  key={link.href}
-                >
-                  {link.label}
-                </a>
-              ))}
-            </nav>
+            <Link
+              className="brand-mark app-navbar-brand"
+              href={brandHref}
+              aria-label="Ana ekrana dön"
+            >
+              <span className="brand-icon" aria-hidden="true">
+                <UtensilsCrossed size={17} />
+              </span>
+              <span>
+                lokanta<span className="brand-dot">.</span>
+              </span>
+            </Link>
+
+            {links.length > 0 && (
+              <nav
+                className={`app-navbar-links ${
+                  links.length === 1 ? "is-single-link" : ""
+                }`}
+                aria-label="Gezinme menüsü"
+              >
+                {links.map((link) => (
+                  <Link
+                    key={link.href}
+                    href={link.href}
+                    aria-current={pathname === link.href ? "page" : undefined}
+                  >
+                    {link.label}
+                  </Link>
+                ))}
+              </nav>
+            )}
+
             <div className="app-navbar-auth">
               {role ? (
                 <>
-                  <span className="app-role-badge">{role}</span>
+                  <div className="app-user-meta">
+                    {fullName && (
+                      <span className="app-user-name">{fullName}</span>
+                    )}
+                    <span className="app-role-badge">
+                      {ROLE_LABELS[role]}
+                    </span>
+                  </div>
                   <LogoutButton />
                 </>
               ) : (
-                <a className="app-login-link" href="/login">Personel / Yönetici Girişi</a>
+                <Link className="app-login-link" href="/login">
+                  Giriş
+                </Link>
               )}
             </div>
           </div>
         </header>
       )}
       {children}
-      <footer className={`app-footer ${isCustomerPage ? "app-footer-customer" : ""}`}>
-        <span>lokanta<span aria-hidden="true">.</span></span>
-        <span>{isCustomerPage ? "Afiyet olsun, güzel bir gün dileriz." : "Dijital restoran yönetimi"}</span>
-      </footer>
+      {!isBareRoute && (
+        <footer className="app-footer">
+          <span>
+            lokanta<span aria-hidden="true">.</span>
+          </span>
+          <span>Dijital restoran yönetimi</span>
+        </footer>
+      )}
+      {isCustomerPage && (
+        <footer className="app-footer app-footer-customer">
+          <span>
+            lokanta<span aria-hidden="true">.</span>
+          </span>
+          <span>Afiyet olsun, güzel bir gün dileriz.</span>
+        </footer>
+      )}
     </>
   );
 }

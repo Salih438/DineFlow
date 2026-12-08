@@ -14,7 +14,7 @@ export const AUTH_COOKIE_NAME = "restaurant_session";
 export const AUTH_SESSION_MAX_AGE_SECONDS = 8 * 60 * 60;
 
 export function getHomePathForRole(role: AuthRole) {
-  if (role === "ADMIN") return "/admin/menu";
+  if (role === "ADMIN") return "/admin";
   if (role === "CASHIER") return "/cashier";
   return "/staff";
 }

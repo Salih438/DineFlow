@@ -65,20 +65,32 @@ export async function GET(request: NextRequest) {
   const todayPayments = { createdAt: { gte: start, lt: end } };
 
   try {
-    const [revenue, completedChecks, popularGroups] = await prisma.$transaction([
-      prisma.payment.aggregate({
-        where: todayPayments,
-        _sum: { amount: true },
-      }),
-      prisma.check.count({ where: todayPaidChecks }),
-      prisma.orderItem.groupBy({
-        by: ["menuItemId"],
-        where: { order: { check: todayPaidChecks } },
-        _sum: { quantity: true },
-        orderBy: { _sum: { quantity: "desc" } },
-        take: 5,
-      }),
-    ]);
+    const [revenue, completedChecks, openTables, pendingOrders, popularGroups] =
+      await prisma.$transaction([
+        prisma.payment.aggregate({
+          where: todayPayments,
+          _sum: { amount: true },
+        }),
+        prisma.check.count({ where: todayPaidChecks }),
+        prisma.table.count({
+          where: {
+            isActive: true,
+            status: { in: ["OCCUPIED", "BILL_REQUESTED"] },
+          },
+        }),
+        prisma.order.count({
+          where: {
+            status: { notIn: ["COMPLETED", "CANCELLED", "PAID", "SERVED"] },
+          },
+        }),
+        prisma.orderItem.groupBy({
+          by: ["menuItemId"],
+          where: { order: { check: todayPaidChecks } },
+          _sum: { quantity: true },
+          orderBy: { _sum: { quantity: "desc" } },
+          take: 5,
+        }),
+      ]);
 
     const popularItems = await prisma.menuItem.findMany({
       where: { id: { in: popularGroups.map((item) => item.menuItemId) } },
@@ -90,6 +102,8 @@ export async function GET(request: NextRequest) {
       NextResponse.json({
         revenue: revenue._sum.amount?.toString() ?? "0.00",
         completedOrders: completedChecks,
+        openTables,
+        pendingOrders,
         topProducts: popularGroups.map((item) => ({
           id: item.menuItemId,
           name: namesById.get(item.menuItemId) ?? "Ürün",

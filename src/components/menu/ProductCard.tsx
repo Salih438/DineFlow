@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { Minus, Plus, SlidersHorizontal, UtensilsCrossed } from "lucide-react";
+import { Minus, Plus, UtensilsCrossed } from "lucide-react";
 import { useState } from "react";
 import type { MenuItem } from "@/components/menu/types";
 import { MAX_ORDER_LINE_QUANTITY } from "@/components/menu/types";
@@ -80,19 +80,15 @@ export function ProductCard({
           {hasModifiers ? (
             <button
               type="button"
-              className="menu-option-btn"
+              className="menu-round-add-btn"
               disabled={stockExhausted}
               onClick={() => onOpenOptions(menuItem)}
-              aria-label={`${menuItem.name} seçeneklerini belirle`}
+              aria-label={`${menuItem.name} seçeneklerini seç`}
             >
-              <SlidersHorizontal size={15} aria-hidden="true" />
-              <span>
-                {stockExhausted
-                  ? "Tükendi"
-                  : quantityInCart > 0
-                    ? `Ekle (${quantityInCart})`
-                    : "Seçenekler"}
-              </span>
+              <Plus size={19} aria-hidden="true" />
+              {quantityInCart > 0 && (
+                <span className="menu-round-count">{quantityInCart}</span>
+              )}
             </button>
           ) : quantityInCart > 0 ? (
             <div className="menu-card-stepper" aria-label={`${menuItem.name} sepet adedi`}>
@@ -118,12 +114,12 @@ export function ProductCard({
           ) : (
             <button
               type="button"
-              className="menu-quick-add-btn"
+              className="menu-round-add-btn"
               disabled={stockExhausted}
               onClick={() => onQuickAdd(menuItem)}
               aria-label={`${menuItem.name} sepete ekle`}
             >
-              <Plus size={18} aria-hidden="true" />
+              <Plus size={19} aria-hidden="true" />
             </button>
           )}
         </div>

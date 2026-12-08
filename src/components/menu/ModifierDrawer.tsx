@@ -114,12 +114,12 @@ export function ModifierDrawer({
 
   return (
     <div
-      className="modal-backdrop drawer-backdrop menu-modal-backdrop"
+      className="modal-backdrop drawer-backdrop"
       onClick={onClose}
     >
       <section
         ref={drawerRef}
-        className="menu-sheet modifier-drawer"
+        className="menu-sheet"
         role="dialog"
         aria-modal="true"
         aria-labelledby="modifier-title"

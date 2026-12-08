@@ -26,7 +26,7 @@ export function OrderConfirmationModal({
   if (!order) return null;
 
   return (
-    <div className="modal-backdrop table-backdrop menu-modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop table-backdrop" onClick={onClose}>
       <section
         ref={modalRef}
         className="table-modal confirmation-modal menu-confirm-modal"
@@ -45,11 +45,11 @@ export function OrderConfirmationModal({
           <X size={18} />
         </button>
         <div className="modal-emblem confirmation-emblem" aria-hidden="true">
-          <CheckCircle2 size={28} />
+          <CheckCircle2 size={32} />
         </div>
         <span className="menu-sheet-kicker">SİPARİŞ ALINDI</span>
         <h2 id="order-confirm-title">Siparişiniz mutfağa iletildi</h2>
-        <p>Masadaki siparişiniz kaydedildi ve hazırlık sırasına alındı.</p>
+        <p>Siparişiniz mutfak sırasına alındı.</p>
 
         <dl className="confirmation-summary">
           <div>
@@ -76,7 +76,7 @@ export function OrderConfirmationModal({
           className="menu-primary-btn"
           onClick={onClose}
         >
-          Menüye Dön
+          Menüye dön
         </button>
       </section>
     </div>
